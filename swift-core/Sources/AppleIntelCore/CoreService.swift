@@ -21,6 +21,7 @@ struct CoreService {
         let speechSynthHandler = SpeechSynthHandler()
         let writingToolsHandler = WritingToolsHandler()
         let musicHandler = MusicUnderstandingHandler()
+        let mediaIntelHandler = MediaIntelligenceHandler()
 
         let encoder = JSONEncoder()
         let decoder = JSONDecoder()
@@ -68,7 +69,8 @@ struct CoreService {
                     nlAdvanced: nlAdvancedHandler,
                     speechSynth: speechSynthHandler,
                     writingTools: writingToolsHandler,
-                    music: musicHandler
+                    music: musicHandler,
+                    mediaIntel: mediaIntelHandler
                 )
             } catch {
                 let fallback = IPCResponse.fail(id: requestId, error: error.localizedDescription)
@@ -116,7 +118,8 @@ struct CoreService {
         nlAdvanced: NLAdvancedHandler,
         speechSynth: SpeechSynthHandler,
         writingTools: WritingToolsHandler,
-        music: MusicUnderstandingHandler
+        music: MusicUnderstandingHandler,
+        mediaIntel: MediaIntelligenceHandler
     ) async throws -> IPCResponse {
         switch request.tool {
 
@@ -643,6 +646,15 @@ struct CoreService {
                 return .fail(id: request.id, error: "Missing required parameter: audio_path")
             }
             let result = try await music.analyzeMusic(audioPath: path)
+            return .ok(id: request.id, result: result)
+
+        // ── group_faces: cross-image face grouping (macOS 27+) ──
+        case "group_faces":
+            guard let rawImages = request.params["image_paths"],
+                  let paths = rawImages.stringArrayValue else {
+                return .fail(id: request.id, error: "Missing required parameter: image_paths (array of strings)")
+            }
+            let result = try await mediaIntel.groupFaces(imagePaths: paths)
             return .ok(id: request.id, result: result)
 
         default:

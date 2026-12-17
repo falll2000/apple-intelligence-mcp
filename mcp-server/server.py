@@ -15,8 +15,11 @@ import asyncio
 import json
 import os
 import secrets
+import shutil
+import signal
 import subprocess
 import sys
+import tempfile
 import uuid
 import logging
 from pathlib import Path
@@ -61,6 +64,7 @@ class SwiftBridge:
 
     def __init__(self):
         self._proc: subprocess.Popen | None = None
+        self._tmp_dir: str | None = None
         self._lock = asyncio.Lock()
 
     async def _exchange(self, line: str) -> str:
@@ -71,11 +75,19 @@ class SwiftBridge:
                     f"Swift binary not found: {SWIFT_BIN}\n"
                     "Run this first in swift-core/: swift build -c release"
                 )
+            self._remove_tmp_dir()
+            tmp_dir = tempfile.mkdtemp(prefix="apple-intel-mcp-")
+            self._tmp_dir = tmp_dir
+            env = {**os.environ, "APPLE_INTEL_TMP_DIR": tmp_dir}
             log.info(f"Starting Swift Core Service: {SWIFT_BIN}")
-            self._proc = subprocess.Popen(
-                [str(SWIFT_BIN)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                stderr=sys.stderr, text=True, encoding="utf-8", bufsize=1,
-            )
+            try:
+                self._proc = subprocess.Popen(
+                    [str(SWIFT_BIN)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                    stderr=sys.stderr, text=True, encoding="utf-8", bufsize=1, env=env,
+                )
+            except Exception:
+                self._remove_tmp_dir()
+                raise
 
         # Bind this worker to one process. A cancelled worker must never touch
         # the next call's pipes, even if its thread has not started yet.
@@ -98,12 +110,18 @@ class SwiftBridge:
 
         return await asyncio.to_thread(exchange)
 
+    def _remove_tmp_dir(self):
+        tmp_dir, self._tmp_dir = self._tmp_dir, None
+        if tmp_dir:
+            shutil.rmtree(tmp_dir, ignore_errors=True)
+
     def _discard(self):
-        """Kill and reap a broken Swift Core so it cannot linger as an orphan."""
+        """Kill and reap a broken Swift Core and delete its private temp directory."""
         proc, self._proc = self._proc, None
         if proc is not None and proc.poll() is None:
             proc.kill()
             proc.wait()
+        self._remove_tmp_dir()
 
     async def call(self, tool: str, params: dict) -> dict:
         async with self._lock:
@@ -139,9 +157,16 @@ class SwiftBridge:
                 raise ToolError(f"Swift Core communication failed: {e}")
 
     def shutdown(self):
-        if self._proc and self._proc.poll() is None:
-            self._proc.terminate()
+        proc, self._proc = self._proc, None
+        if proc is not None and proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
             log.info("Swift Core Service stopped")
+        self._remove_tmp_dir()
 
 
 def _unwrap(result: dict, key: str | None = None):
@@ -350,6 +375,26 @@ async def detect_objects(
         "image_path": image_path,
         "model_path": model_path,
     }))
+
+
+@mcp.tool(annotations=_READ_ONLY)
+async def group_faces(image_paths: list[str]) -> dict:
+    """
+    Cluster and group faces across multiple local photos using macOS 27 MediaIntelligence.
+
+    WHEN: user has a set of local photos and wants to know which photos show the
+    same person, how many distinct people appear, or face bounding boxes per person.
+    NOT FOR: counting faces in a single image (use `vision_analyze(mode="faces")`)
+    or comparing general visual similarity (use `image_similarity`).
+    Uses a temporary 0700 working directory in `$TMPDIR` that is removed on
+    completion, on timeout and on server shutdown. If the server process itself
+    is force-killed, the directory can remain in `$TMPDIR`.
+    Requires macOS 27+ (built with Xcode 27+).
+
+    Args:
+        image_paths: list of absolute paths to local images (1–25 files).
+    """
+    return _unwrap(await bridge.call("group_faces", {"image_paths": image_paths}))
 
 
 # ─────────────────────────────────────────────────────────────
@@ -857,10 +902,16 @@ def _run_http(port: int):
     )
 
 
+def _handle_sigterm(_signum, _frame):
+    bridge.shutdown()
+    raise SystemExit(0)
+
+
 # ─────────────────────────────────────────────────────────────
 if __name__ == "__main__":
     import atexit
     atexit.register(bridge.shutdown)
+    signal.signal(signal.SIGTERM, _handle_sigterm)
 
     if "--stdio" in sys.argv:
         log.info("Apple Intelligence MCP Server starting (stdio mode)...")
