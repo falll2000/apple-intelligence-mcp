@@ -82,3 +82,56 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
         app.assert_not_awaited()
         await guard({"type": "http", "headers": [(b"authorization", b"Bearer test-only")]}, None, send)
         app.assert_awaited_once()
+
+    def test_discard_and_shutdown_remove_owned_tmp_dir(self):
+        for action in ("discard", "shutdown"):
+            with self.subTest(action=action):
+                owned = Path(tempfile.mkdtemp(prefix="apple-intel-mcp-test-"))
+                sibling = Path(tempfile.mkdtemp(prefix="apple-intel-mcp-other-"))
+                try:
+                    (owned / "face-group-1").mkdir()
+                    (owned / "face-group-1" / "faces.sqlite").write_text("biometric")
+
+                    bridge = server.SwiftBridge()
+                    child = Mock()
+                    child.poll.return_value = None
+                    bridge._proc = child
+                    bridge._tmp_dir = str(owned)
+
+                    if action == "discard":
+                        bridge._discard()
+                        child.kill.assert_called_once()
+                        child.wait.assert_called_once()
+                    else:
+                        bridge.shutdown()
+                        child.terminate.assert_called_once()
+                        child.wait.assert_called_once_with(timeout=5)
+
+                    self.assertIsNone(bridge._tmp_dir)
+                    self.assertFalse(owned.exists())
+                    self.assertTrue(sibling.exists())
+                finally:
+                    server.shutil.rmtree(owned, ignore_errors=True)
+                    server.shutil.rmtree(sibling, ignore_errors=True)
+
+    async def test_spawn_passes_private_tmp_dir_in_env(self):
+        bridge = server.SwiftBridge()
+        fake_proc = Mock()
+        fake_proc.poll.return_value = None
+        fake_proc.stdout.readline.side_effect = ['{"status":"ready"}\n', '{"id":"1","success":true,"result":{}}\n']
+        with patch.object(server.Path, "exists", return_value=True), \
+             patch.object(server.uuid, "uuid4", return_value="1"), \
+             patch.object(server.subprocess, "Popen", return_value=fake_proc) as popen:
+            await bridge.call("get_model_info", {})
+            passed_dir = popen.call_args.kwargs["env"]["APPLE_INTEL_TMP_DIR"]
+            self.assertEqual(passed_dir, bridge._tmp_dir)
+            self.assertTrue(Path(passed_dir).is_dir())
+            bridge.shutdown()
+        self.assertFalse(Path(passed_dir).exists())
+
+    def test_sigterm_handler_runs_bridge_shutdown(self):
+        with patch.object(server.bridge, "shutdown") as shutdown:
+            with self.assertRaises(SystemExit) as ctx:
+                server._handle_sigterm(server.signal.SIGTERM, None)
+        self.assertEqual(ctx.exception.code, 0)
+        shutdown.assert_called_once()

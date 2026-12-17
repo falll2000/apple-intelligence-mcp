@@ -94,7 +94,10 @@ struct TranslateHandler: Sendable {
             sourcePart = " (source: \(Self.langNames[sourceLang] ?? sourceLang))"
         }
 
-        let session = LanguageModelSession(instructions: instructions)
+        let session = try FoundationModelProvider.makeSession(
+            instructions: instructions,
+            guardrails: .permissiveTransformations
+        )
         let prompt = "Translate to \(targetName)\(sourcePart):\n\n\(text)"
         let response = try await session.respond(to: prompt)
         return response.content

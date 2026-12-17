@@ -20,13 +20,29 @@ struct CoreService {
         let nlAdvancedHandler = NLAdvancedHandler()
         let speechSynthHandler = SpeechSynthHandler()
         let writingToolsHandler = WritingToolsHandler()
+        let musicHandler = MusicUnderstandingHandler()
+        let mediaIntelHandler = MediaIntelligenceHandler()
 
         let encoder = JSONEncoder()
         let decoder = JSONDecoder()
 
+        // Reserve a dedicated descriptor for JSON-line IPC and route fd 1 to stderr.
+        // Some Apple frameworks (such as MediaIntelligence) print diagnostics to stdout,
+        // which would otherwise corrupt the stdin/stdout IPC framing.
+        let ipcFD = dup(STDOUT_FILENO)
+        if ipcFD >= 0 {
+            _ = dup2(STDERR_FILENO, STDOUT_FILENO)
+        }
+        let ipcHandle = FileHandle(fileDescriptor: ipcFD >= 0 ? ipcFD : STDOUT_FILENO, closeOnDealloc: false)
+
+        func writeIPCLine(_ line: String) {
+            if let data = (line + "\n").data(using: .utf8) {
+                try? ipcHandle.write(contentsOf: data)
+            }
+        }
+
         // Notify the Python server that the service is ready.
-        fputs("{\"status\":\"ready\",\"version\":\"1.0.0\"}\n", stdout)
-        fflush(stdout)
+        writeIPCLine("{\"status\":\"ready\",\"version\":\"1.0.0\"}")
 
         // Main loop: keep reading stdin, one JSON request per line.
         while let line = readLine() {
@@ -52,23 +68,37 @@ struct CoreService {
                     visionPose: visionPoseHandler,
                     nlAdvanced: nlAdvancedHandler,
                     speechSynth: speechSynthHandler,
-                    writingTools: writingToolsHandler
+                    writingTools: writingToolsHandler,
+                    music: musicHandler,
+                    mediaIntel: mediaIntelHandler
                 )
             } catch {
                 let fallback = IPCResponse.fail(id: requestId, error: error.localizedDescription)
-                if let data = try? encoder.encode(fallback),
-                   let json = String(data: data, encoding: .utf8) {
-                    print(json)
-                    fflush(stdout)
-                }
+                writeIPCLine(encodeIPCResponse(fallback, encoder: encoder))
                 continue
             }
 
-            if let data = try? encoder.encode(response),
-               let json = String(data: data, encoding: .utf8) {
-                print(json)
-                fflush(stdout)
+            writeIPCLine(encodeIPCResponse(response, encoder: encoder))
+        }
+    }
+
+    static func encodeIPCResponse(_ response: IPCResponse, encoder: JSONEncoder = JSONEncoder()) -> String {
+        do {
+            let data = try encoder.encode(response)
+            if let json = String(data: data, encoding: .utf8) {
+                return json
             }
+            throw HandlerError.unavailable("Failed to convert encoded IPC response to UTF-8")
+        } catch {
+            let fallback = IPCResponse.fail(
+                id: response.id,
+                error: "Failed to encode IPC response: \(error.localizedDescription)"
+            )
+            if let data = try? encoder.encode(fallback),
+               let json = String(data: data, encoding: .utf8) {
+                return json
+            }
+            return "{\"id\":\"unknown\",\"success\":false,\"error\":\"Failed to encode IPC response\"}"
         }
     }
 
@@ -87,7 +117,9 @@ struct CoreService {
         visionPose: VisionPoseHandler,
         nlAdvanced: NLAdvancedHandler,
         speechSynth: SpeechSynthHandler,
-        writingTools: WritingToolsHandler
+        writingTools: WritingToolsHandler,
+        music: MusicUnderstandingHandler,
+        mediaIntel: MediaIntelligenceHandler
     ) async throws -> IPCResponse {
         switch request.tool {
 
@@ -96,8 +128,27 @@ struct CoreService {
                 return .fail(id: request.id, error: "Missing required parameter: prompt")
             }
             let system = request.params["system_prompt"]?.stringValue
-            let text = try await generate.generate(prompt: prompt, systemPrompt: system)
+            let imagePaths: [String]
+            if let rawImages = request.params["image_paths"] {
+                guard let parsed = rawImages.stringArrayValue else {
+                    return .fail(id: request.id, error: "image_paths must be an array of strings")
+                }
+                imagePaths = parsed
+            } else {
+                imagePaths = []
+            }
+            let enableVisionTools = request.params["enable_vision_tools"]?.boolValue ?? false
+            let text = try await generate.generate(
+                prompt: prompt,
+                systemPrompt: system,
+                imagePaths: imagePaths,
+                enableVisionTools: enableVisionTools
+            )
             return .ok(id: request.id, result: ["text": .string(text)])
+
+        case "get_model_info":
+            let info = await generate.modelInfo()
+            return .ok(id: request.id, result: info.ipcResult())
 
         case "ocr_image":
             if let base64 = request.params["image_base64"]?.stringValue {
@@ -491,7 +542,23 @@ struct CoreService {
             }
             let schema = request.params["schema"]?.stringValue ?? "summarize"
             let system = request.params["system_prompt"]?.stringValue
-            let json = try await generate.generateStructured(prompt: prompt, schema: schema, systemPrompt: system)
+            let imagePaths: [String]
+            if let rawImages = request.params["image_paths"] {
+                guard let parsed = rawImages.stringArrayValue else {
+                    return .fail(id: request.id, error: "image_paths must be an array of strings")
+                }
+                imagePaths = parsed
+            } else {
+                imagePaths = []
+            }
+            let enableVisionTools = request.params["enable_vision_tools"]?.boolValue ?? false
+            let json = try await generate.generateStructured(
+                prompt: prompt,
+                schema: schema,
+                systemPrompt: system,
+                imagePaths: imagePaths,
+                enableVisionTools: enableVisionTools
+            )
             return .ok(id: request.id, result: ["json": .string(json), "schema": .string(schema)])
 
         // ── tokenize_text: tokenization ──
@@ -572,6 +639,23 @@ struct CoreService {
             let tagged = nlAdvanced.tagPartsOfSpeech(text: text)
             let result = tagged.map { "\($0.word)[\($0.tagZH)]" }.joined(separator: " ")
             return .ok(id: request.id, result: ["tagged": .string(result), "count": .int(tagged.count)])
+
+        // ── analyze_music: music understanding (macOS 27+) ──
+        case "analyze_music":
+            guard let path = request.params["audio_path"]?.stringValue else {
+                return .fail(id: request.id, error: "Missing required parameter: audio_path")
+            }
+            let result = try await music.analyzeMusic(audioPath: path)
+            return .ok(id: request.id, result: result)
+
+        // ── group_faces: cross-image face grouping (macOS 27+) ──
+        case "group_faces":
+            guard let rawImages = request.params["image_paths"],
+                  let paths = rawImages.stringArrayValue else {
+                return .fail(id: request.id, error: "Missing required parameter: image_paths (array of strings)")
+            }
+            let result = try await mediaIntel.groupFaces(imagePaths: paths)
+            return .ok(id: request.id, result: result)
 
         default:
             return .fail(

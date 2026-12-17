@@ -18,7 +18,10 @@ struct WritingToolsHandler: Sendable {
     func proofread(text: String) async throws -> String {
         let lang = Self.detectLanguage(text: text)
         let instructions = Self.proofreadInstructions(for: lang)
-        let session = LanguageModelSession(instructions: instructions)
+        let session = try FoundationModelProvider.makeSession(
+            instructions: instructions,
+            guardrails: .permissiveTransformations
+        )
         let response = try await session.respond(to: text)
         return response.content
     }
@@ -28,7 +31,10 @@ struct WritingToolsHandler: Sendable {
     func rewrite(text: String, tone: String) async throws -> String {
         let lang = Self.detectLanguage(text: text)
         let instructions = Self.rewriteInstructions(for: lang, tone: tone)
-        let session = LanguageModelSession(instructions: instructions)
+        let session = try FoundationModelProvider.makeSession(
+            instructions: instructions,
+            guardrails: .permissiveTransformations
+        )
         let response = try await session.respond(to: text)
         return response.content
     }
@@ -38,7 +44,10 @@ struct WritingToolsHandler: Sendable {
     func summarize(text: String, length: String) async throws -> String {
         let lang = Self.detectLanguage(text: text)
         let instructions = Self.summarizeInstructions(for: lang, length: length)
-        let session = LanguageModelSession(instructions: instructions)
+        let session = try FoundationModelProvider.makeSession(
+            instructions: instructions,
+            guardrails: .permissiveTransformations
+        )
         let response = try await session.respond(to: text)
         return response.content
     }

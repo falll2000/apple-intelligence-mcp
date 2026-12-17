@@ -23,6 +23,9 @@ class StdioTests(unittest.IsolatedAsyncioTestCase):
                 tools = {t.name: t for t in (await session.list_tools()).tools}
                 self.assertIn("ocr", tools["vision_analyze"].input_schema["properties"]["mode"]["enum"])
                 self.assertIn("include_segments", tools["transcribe_audio"].input_schema["properties"])
+                self.assertIn("get_model_info", tools)
+                self.assertIn("analyze_music", tools)
+                self.assertIn("group_faces", tools)
                 self.assertFalse(tools["synthesize_speech"].annotations.read_only_hint)
                 self.assertFalse(tools["synthesize_speech"].annotations.destructive_hint)
                 if sys.platform == "darwin":

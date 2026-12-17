@@ -6,10 +6,10 @@
 
 A [Model Context Protocol](https://modelcontextprotocol.io) server that exposes
 Apple's on-device AI stack — **Foundation Models, Vision, Natural Language,
-Speech, and Sound Analysis** — as 21 tools any MCP-speaking client can call
+Speech, Sound Analysis, plus macOS 27 Music Understanding and Media Intelligence** — as 24 tools any MCP-speaking client can call
 (Claude Desktop, OpenAI, Gemini, Codex, Hermes, …).
 
-The 21 built-in tools run on your Mac. Your MCP client controls where it sends inputs and results. Optional extensions may access the network.
+The 24 built-in tools run on your Mac. Your MCP client controls where it sends inputs and results. Optional extensions may access the network.
 
 ---
 
@@ -207,21 +207,22 @@ You should NOT use it for:
 
 ---
 
-## Tools (21 total)
+## Tools (24 total)
 
 The 18 single-image Vision capabilities are routed through one tool
 (`vision_analyze`) with a `mode` parameter, instead of 18 individual tools —
 this measurably improves host-LLM tool-selection accuracy.
 
-Among the built-in tools, only `synthesize_speech` writes a file. It creates a new WAV file and rejects existing paths, directories and symlinks.
+Among the built-in tools, only `synthesize_speech` writes a persistent output file (it creates a new WAV and rejects existing paths, directories and symlinks). `group_faces` uses a private `0700` temporary index under `$TMPDIR` during a call and deletes it on completion, timeout or server shutdown. If the server process itself is force-killed, the index can remain in `$TMPDIR`.
 
 ### Foundation Models — on-device LLM
 
 | Tool | Description |
 |------|-------------|
-| `generate_text` | General text generation / rewriting |
-| `generate_text_structured` | Guided generation — guaranteed JSON. Schemas: `list` / `classify` / `summarize` / `extract` / `qa` (each has its own prompt-quality guidance in the tool description) |
-| `translate_text` | Translation between zh-Hant / zh-Hans / en / ja / ko / fr / de / es. Uses per-target-language instructions |
+| `get_model_info` | Inspect local Foundation Models availability, variant (`AFM 3 Core Advanced` on macOS 27), context window (`4096` on macOS 26 / `8192` on macOS 27), and capabilities (`vision`, `guided_generation`, `reasoning`, `tool_calling`) |
+| `generate_text` | General text generation / rewriting. On macOS 27+, accepts `image_paths` for on-device multimodal understanding and optional `enable_vision_tools=true` (`OCRTool` / `BarcodeReaderTool`) |
+| `generate_text_structured` | Guided generation — guaranteed JSON. Schemas: `list` / `classify` / `summarize` / `extract` / `qa` (each has its own prompt-quality guidance in the tool description). On macOS 27+, also accepts `image_paths` and `enable_vision_tools` |
+| `translate_text` | Translation between zh-Hant / zh-Hans / en / ja / ko / fr / de / es. Uses per-target-language instructions and `permissiveContentTransformations` guardrails |
 | `proofread_text` | Fix typos / grammar / punctuation in user-supplied text. Preserves tone, language, and Discord syntax (@mentions, :emoji:, code blocks) |
 | `rewrite_text` | Rewrite in a different tone (`formal` / `casual` / `concise` / `friendly` / `professional`) while preserving meaning, language, and Discord syntax |
 | `summarize_text` | Condense text to `short` / `medium` / `long` prose. Same-language in/out (zh→zh, en→en) |
@@ -270,6 +271,7 @@ two images, or a custom model — not a single image path):
 | `detect_optical_flow` | Per-pixel motion vectors between **two** frames |
 | `detect_trajectories` | Parabolic trajectory detection on a local **video** file |
 | `detect_objects` | Object detection with a **user-supplied Core ML model** (`.mlmodel` / `.mlmodelc`) |
+| `group_faces` | *(macOS 27+)* Cross-image on-device face clustering via MediaIntelligence (`FaceGroupAnalyzer`) — groups faces by person across a list of local photos |
 
 ### Natural Language
 
@@ -290,6 +292,7 @@ two images, or a custom model — not a single image path):
 | `synthesize_speech` | Offline TTS via AVSpeechSynthesizer → `.wav` (zh-TW Meijia by default) |
 | `list_voices` | Discover voice identifiers, filterable by BCP-47 prefix |
 | `classify_sound` | Classify ambient audio (music, laughter, dog bark, …). Needs ≥ 3 s input |
+| `analyze_music` | *(macOS 27+)* Analyze BPM/tempo, musical key, loudness (LUFS), song structure sections, and vocal/drum/bass/other instrument ranges via `MusicUnderstanding` |
 
 ---
 
@@ -325,11 +328,12 @@ LLM never tries to route Chinese requests to them.
 
 ### Known limits
 
-**Foundation Models safety filter** — `generate_text` and related tools may
-error on certain content. The filter is enforced inside the on-device model,
-not by this server. Even innocuous body-related characters (e.g. 「胖」 in a
-brand name) can trip it. Use `generate_text_structured` for content that
-might trigger it.
+**Foundation Models safety filter** — `generate_text` may still error on
+certain content because the filter is enforced inside the on-device model.
+`translate_text`, `proofread_text`, `rewrite_text`, and `summarize_text` use
+Apple's `permissiveContentTransformations` guardrails to reduce false
+positives (such as 「胖」 in brand names). For free-form generation that risks
+tripping the filter, prefer `generate_text_structured`.
 
 **`detect_objects`** requires a user-supplied Core ML model (`.mlmodel` or
 `.mlmodelc`). All other tools work out of the box.
@@ -346,15 +350,16 @@ The Swift case still exists as a safety net (returns `unavailable` if a stale
 client tries) but it's no longer advertised. Use `mode="body_pose"` for stable
 2D pose detection.
 
-**Apple Intelligence ceilings** — the following macOS 26 APIs *look* callable
-in the SDK but are not actually usable from a daemon:
+**Apple Intelligence ceilings** — the following macOS 26 / 27 APIs *look* callable
+in the SDK but are not actually usable from an unsigned daemon / CLI binary:
 
 | API | Why blocked |
 |---|---|
+| Private Cloud Compute (`PrivateCloudComputeLanguageModel`) | *(macOS 27)* `respond()` fails with `ModelManagerError 1046` without Apple's managed entitlement (`com.apple.developer.private-cloud-compute`) and an approved provisioning profile |
 | Writing Tools (`NSWritingToolsCoordinator`) | UI-bound (requires `NSView`) — we provide `proofread_text` / `rewrite_text` / `summarize_text` via Foundation Models instead |
 | Image Playground (`ImageCreator`) | Returns `backgroundCreationForbidden` even from Terminal — Apple-only entitlement |
 | Genmoji | Same path as `ImageCreator(style="emoji")`, same entitlement block |
-| Visual Intelligence | Only `AppIntents.AssistantSchemas.VisualIntelligenceIntent` — schema-only, no callable API |
+| Visual Intelligence | Only `AppIntents` / `SemanticContentDescriptor` — schema-only, no standalone CLI API |
 | Smart Reply | `CSSmartReply` is an internal symbol (only in `.tbd`, no public header) |
 
 **Vision runtime tests** should run from an Xcode-built binary, Terminal, or
@@ -476,6 +481,11 @@ watchdog to the unified one). If tracked files have local changes, the script
 stops before checkout so it does not overwrite your work. For non-standard
 GitHub remotes, set `APPLE_INTEL_RELEASE_REPO=owner/repo`.
 
+Both `install.sh` and `upgrade.sh` rebuild `mcp-server/venv` when it is broken
+or was built with a different Python version than the one they find (for
+example after a Homebrew Python upgrade). The old venv is restored if the
+rebuild fails.
+
 ### Uninstall
 
 ```bash
@@ -498,7 +508,7 @@ bash uninstall.sh   # removes mcp + watchdog (if installed)
 ┌────────────────────────────────────────────┐
 │   Python MCP server (mcp SDK 2.x)          │
 │   mcp-server/server.py                     │
-│   - 21 @mcp.tool definitions               │
+│   - 24 @mcp.tool definitions               │
 │   - SwiftBridge: persistent subprocess +   │
 │     async lock + JSON line protocol        │
 └──────────────────┬─────────────────────────┘
@@ -540,9 +550,13 @@ Models.swift               ← IPCRequest / IPCResponse / JSONValue
 HandlerError.swift         ← typed errors (invalidInput / unavailable / …)
 CoreService.swift          ← request router — adds a `case "<tool>":` per tool
                              and forwards to the right handler
+FoundationModelProvider.swift ← macOS 26/27 provider layer:
+                             - #if canImport(...) + #available(macOS 27.0, *)
+                             - multimodal image attachments, OCR/Barcode tools,
+                               model info, permissiveContentTransformations
 GenerateHandler.swift      ← FoundationModels:
-                             - generate_text (free-form)
-                             - generate_text_structured (@Generable schemas)
+                             - get_model_info / generate_text /
+                               generate_text_structured (@Generable schemas)
 TranslateHandler.swift     ← FM-prompt translation w/ per-target-language
                              instructions (avoids the "model thinks input is
                              already English" trap on zh→en)
@@ -564,6 +578,8 @@ NLEmbeddingHandler.swift   ← NL: word / sentence semantic similarity
 TranscribeHandler.swift    ← Speech: offline STT (SFSpeechRecognizer)
 SpeechSynthHandler.swift   ← AVFoundation TTS → .wav file + voice list
 SoundHandler.swift         ← SoundAnalysis: ambient sound classification
+MusicUnderstandingHandler.swift ← (macOS 27+) MusicUnderstanding: BPM, key, loudness, structure, instruments
+MediaIntelligenceHandler.swift  ← (macOS 27+) MediaIntelligence: cross-image face grouping
 ```
 
 **Adding a tool — checklist:**
@@ -587,19 +603,20 @@ apple-intelligence-mcp/
 ├── bin/
 │   └── mcp-watchdog.sh            # polls hermes/openclaw gateways, syncs mcp state
 ├── mcp-server/
-│   ├── server.py                  # MCPServer + SwiftBridge (~810 LOC)
+│   ├── server.py                  # MCPServer + SwiftBridge (~890 LOC)
 │   ├── doctor.py                  # live HTTP + launchd health check
 │   ├── requirements.txt           # mcp>=2,<3, httpx2>=2.5
 │   └── tests/                     # Python unit & stdio smoke tests
 ├── swift-core/
-│   ├── Package.swift              # macOS 26, Swift 6
+│   ├── Package.swift              # macOS 26 deployment target, Swift 6 (Xcode 26 & 27)
 │   ├── Info.plist                 # embedded speech recognition usage description
 │   ├── Tests/AppleIntelCoreTests/ # Swift XCTest suite
-│   └── Sources/AppleIntelCore/    # ~2,700 LOC, one handler per framework
+│   └── Sources/AppleIntelCore/    # ~3,200 LOC, one handler per framework
 │       ├── main.swift             # entry point
-│       ├── CoreService.swift      # request router
+│       ├── CoreService.swift      # request router + stdout IPC isolation
 │       ├── Models.swift           # IPC types
 │       ├── HandlerError.swift     # typed errors
+│       ├── FoundationModelProvider.swift  # 26/27 FM provider, multimodal, guardrails
 │       ├── GenerateHandler.swift          # Foundation Models
 │       ├── TranslateHandler.swift         # FM translation
 │       ├── WritingToolsHandler.swift      # proofread/rewrite/summarize
@@ -611,7 +628,9 @@ apple-intelligence-mcp/
 │       ├── NLEmbeddingHandler.swift       # NL similarity
 │       ├── TranscribeHandler.swift        # Speech STT
 │       ├── SpeechSynthHandler.swift       # AVFoundation TTS
-│       └── SoundHandler.swift             # SoundAnalysis
+│       ├── SoundHandler.swift             # SoundAnalysis
+│       ├── MusicUnderstandingHandler.swift # (macOS 27+) MusicUnderstanding
+│       └── MediaIntelligenceHandler.swift  # (macOS 27+) MediaIntelligence face grouping
 └── test-assets/                   # sample images for testing
 ```
 

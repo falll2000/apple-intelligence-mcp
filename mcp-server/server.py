@@ -15,8 +15,11 @@ import asyncio
 import json
 import os
 import secrets
+import shutil
+import signal
 import subprocess
 import sys
+import tempfile
 import uuid
 import logging
 from pathlib import Path
@@ -61,6 +64,7 @@ class SwiftBridge:
 
     def __init__(self):
         self._proc: subprocess.Popen | None = None
+        self._tmp_dir: str | None = None
         self._lock = asyncio.Lock()
 
     async def _exchange(self, line: str) -> str:
@@ -71,11 +75,19 @@ class SwiftBridge:
                     f"Swift binary not found: {SWIFT_BIN}\n"
                     "Run this first in swift-core/: swift build -c release"
                 )
+            self._remove_tmp_dir()
+            tmp_dir = tempfile.mkdtemp(prefix="apple-intel-mcp-")
+            self._tmp_dir = tmp_dir
+            env = {**os.environ, "APPLE_INTEL_TMP_DIR": tmp_dir}
             log.info(f"Starting Swift Core Service: {SWIFT_BIN}")
-            self._proc = subprocess.Popen(
-                [str(SWIFT_BIN)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                stderr=sys.stderr, text=True, encoding="utf-8", bufsize=1,
-            )
+            try:
+                self._proc = subprocess.Popen(
+                    [str(SWIFT_BIN)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                    stderr=sys.stderr, text=True, encoding="utf-8", bufsize=1, env=env,
+                )
+            except Exception:
+                self._remove_tmp_dir()
+                raise
 
         # Bind this worker to one process. A cancelled worker must never touch
         # the next call's pipes, even if its thread has not started yet.
@@ -98,12 +110,18 @@ class SwiftBridge:
 
         return await asyncio.to_thread(exchange)
 
+    def _remove_tmp_dir(self):
+        tmp_dir, self._tmp_dir = self._tmp_dir, None
+        if tmp_dir:
+            shutil.rmtree(tmp_dir, ignore_errors=True)
+
     def _discard(self):
-        """Kill and reap a broken Swift Core so it cannot linger as an orphan."""
+        """Kill and reap a broken Swift Core and delete its private temp directory."""
         proc, self._proc = self._proc, None
         if proc is not None and proc.poll() is None:
             proc.kill()
             proc.wait()
+        self._remove_tmp_dir()
 
     async def call(self, tool: str, params: dict) -> dict:
         async with self._lock:
@@ -139,9 +157,16 @@ class SwiftBridge:
                 raise ToolError(f"Swift Core communication failed: {e}")
 
     def shutdown(self):
-        if self._proc and self._proc.poll() is None:
-            self._proc.terminate()
+        proc, self._proc = self._proc, None
+        if proc is not None and proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
             log.info("Swift Core Service stopped")
+        self._remove_tmp_dir()
 
 
 def _unwrap(result: dict, key: str | None = None):
@@ -352,18 +377,59 @@ async def detect_objects(
     }))
 
 
+@mcp.tool(annotations=_READ_ONLY)
+async def group_faces(image_paths: list[str]) -> dict:
+    """
+    Cluster and group faces across multiple local photos using macOS 27 MediaIntelligence.
+
+    WHEN: user has a set of local photos and wants to know which photos show the
+    same person, how many distinct people appear, or face bounding boxes per person.
+    NOT FOR: counting faces in a single image (use `vision_analyze(mode="faces")`)
+    or comparing general visual similarity (use `image_similarity`).
+    Uses a temporary 0700 working directory in `$TMPDIR` that is removed on
+    completion, on timeout and on server shutdown. If the server process itself
+    is force-killed, the directory can remain in `$TMPDIR`.
+    Requires macOS 27+ (built with Xcode 27+).
+
+    Args:
+        image_paths: list of absolute paths to local images (1–25 files).
+    """
+    return _unwrap(await bridge.call("group_faces", {"image_paths": image_paths}))
+
+
 # ─────────────────────────────────────────────────────────────
 # Foundation Models — on-device LLM
 # ─────────────────────────────────────────────────────────────
 
 @mcp.tool(annotations=_READ_ONLY)
-async def generate_text(prompt: str, system_prompt: str = "") -> str:
+async def get_model_info() -> dict:
     """
-    Generate / rewrite / summarize text on the local Apple LLM.
+    Inspect the local Apple Foundation Models runtime availability, variant,
+    context window size, and capabilities (vision, guided_generation, reasoning,
+    tool_calling).
+
+    WHEN: caller wants to check whether Apple Intelligence is ready, how large
+    the local context window is (4096 on macOS 26 vs 8192+ on macOS 27), or
+    whether multimodal image inputs are supported before sending images.
+    """
+    return _unwrap(await bridge.call("get_model_info", {}))
+
+
+@mcp.tool(annotations=_READ_ONLY)
+async def generate_text(
+    prompt: str,
+    system_prompt: str = "",
+    image_paths: list[str] | None = None,
+    enable_vision_tools: bool = False,
+) -> str:
+    """
+    Generate / rewrite / summarize text on the local Apple LLM. On macOS 27+,
+    also accepts local image files for on-device multimodal understanding.
 
     WHEN: caller's policy says to offload bulk LLM work; OR user says
     "use the local model"; OR the task is a deterministic transform on
-    >1 paragraph (rewrite, polish, simple summary, format conversion).
+    >1 paragraph (rewrite, polish, simple summary, format conversion); OR
+    on macOS 27+ user wants on-device VQA / image description via `image_paths`.
     NOT FOR: tasks requiring strong reasoning, code, math, or up-to-date facts —
     the on-device model is small and will likely produce worse output than
     your own generation. Prefer `generate_text_structured` when you need JSON.
@@ -371,10 +437,18 @@ async def generate_text(prompt: str, system_prompt: str = "") -> str:
     Args:
         prompt: input instruction or text.
         system_prompt: optional persona / instructions.
+        image_paths: optional list of absolute local image paths (macOS 27+,
+            max 8 images, 20 MB each). Rejected cleanly on macOS 26.
+        enable_vision_tools: macOS 27+ opt-in to attach Apple's built-in
+            OCRTool and BarcodeReaderTool to the session when analyzing images.
     """
     params: dict = {"prompt": prompt}
     if system_prompt:
         params["system_prompt"] = system_prompt
+    if image_paths:
+        params["image_paths"] = image_paths
+    if enable_vision_tools:
+        params["enable_vision_tools"] = True
     return _unwrap(await bridge.call("generate_text", params), key="text")
 
 
@@ -383,9 +457,12 @@ async def generate_text_structured(
     prompt: str,
     schema: Literal["list", "classify", "summarize", "extract", "qa"] = "summarize",
     system_prompt: str = "",
+    image_paths: list[str] | None = None,
+    enable_vision_tools: bool = False,
 ) -> dict:
     """
     Generate guaranteed-shape JSON via Apple Foundation Models guided generation.
+    On macOS 27+, also accepts `image_paths` for structured extraction from images.
 
     WHEN: caller needs a deterministic JSON shape (list / classification /
     summary / key-value extraction / QA) AND wants to avoid your own JSON
@@ -429,10 +506,18 @@ async def generate_text_structured(
         prompt: input instruction or text (see per-schema requirements above).
         schema: one of list/classify/summarize/extract/qa.
         system_prompt: optional persona / instructions.
+        image_paths: optional list of absolute local image paths (macOS 27+,
+            max 8 images, 20 MB each). Rejected cleanly on macOS 26.
+        enable_vision_tools: macOS 27+ opt-in to attach Apple's built-in
+            OCRTool and BarcodeReaderTool to the session when analyzing images.
     """
     params: dict = {"prompt": prompt, "schema": schema}
     if system_prompt:
         params["system_prompt"] = system_prompt
+    if image_paths:
+        params["image_paths"] = image_paths
+    if enable_vision_tools:
+        params["enable_vision_tools"] = True
     result = _unwrap(await bridge.call("generate_text_structured", params))
     if "json" in result and isinstance(result["json"], str):
         try:
@@ -666,9 +751,29 @@ async def classify_sound(audio_path: str) -> dict:
     Classify what kind of sound is in the audio (music, speech, laughter, dog bark, ...).
 
     WHEN: user asks "what is this sound" or wants audio scene classification.
-    NOT FOR: transcribing speech to text (use `transcribe_audio`).
+    NOT FOR: transcribing speech to text (use `transcribe_audio`) or analyzing
+    musical BPM / key / structure (use `analyze_music`).
     """
     return _unwrap(await bridge.call("classify_sound", {"audio_path": audio_path}))
+
+
+@mcp.tool(annotations=_READ_ONLY)
+async def analyze_music(audio_path: str) -> dict:
+    """
+    Analyze a local music/audio file with macOS 27 MusicUnderstanding: BPM/tempo,
+    key signature (tonic + major/minor), integrated & peak loudness (LUFS),
+    song structure sections, and vocal/drum/bass/other instrument activity ranges.
+
+    WHEN: user asks for a track's BPM, musical key, loudness, sections, or vocal
+    timestamps on a local audio file.
+    NOT FOR: speech transcription (use `transcribe_audio`) or general ambient
+    sound classification (use `classify_sound`).
+    Requires macOS 27+ (built with Xcode 27+).
+
+    Args:
+        audio_path: absolute path to a local audio file (wav/m4a/mp3/aiff/...).
+    """
+    return _unwrap(await bridge.call("analyze_music", {"audio_path": audio_path}))
 
 
 @mcp.tool(annotations=_WRITES_FILE)
@@ -797,10 +902,16 @@ def _run_http(port: int):
     )
 
 
+def _handle_sigterm(_signum, _frame):
+    bridge.shutdown()
+    raise SystemExit(0)
+
+
 # ─────────────────────────────────────────────────────────────
 if __name__ == "__main__":
     import atexit
     atexit.register(bridge.shutdown)
+    signal.signal(signal.SIGTERM, _handle_sigterm)
 
     if "--stdio" in sys.argv:
         log.info("Apple Intelligence MCP Server starting (stdio mode)...")
