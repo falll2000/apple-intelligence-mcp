@@ -1,4 +1,4 @@
-name: Python syntax
+name: MCP tests
 
 on:
   push:
@@ -7,11 +7,19 @@ on:
 
 jobs:
   check:
-    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        os: [ubuntu-latest, macos-26]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: '3.10'
-      - name: Compile-check server.py
-        run: python3 -m py_compile mcp-server/server.py
+      - run: python -m pip install -r mcp-server/requirements.txt
+      - if: runner.os == 'macOS'
+        run: |
+          swift test --package-path swift-core
+          swift build --package-path swift-core -c release
+      - run: python -m py_compile mcp-server/server.py mcp-server/doctor.py
+      - run: python -m unittest discover -s mcp-server/tests -v

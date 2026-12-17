@@ -2,14 +2,14 @@
 
 [English](README.md) | [繁體中文](README.zh-Hant.md) | **简体中文**
 
-[![Python syntax](https://github.com/falll2000/apple-intelligence-mcp/actions/workflows/python.yml/badge.svg)](https://github.com/falll2000/apple-intelligence-mcp/actions/workflows/python.yml)
+[![MCP tests](https://github.com/falll2000/apple-intelligence-mcp/actions/workflows/python.yml/badge.svg)](https://github.com/falll2000/apple-intelligence-mcp/actions/workflows/python.yml)
 
 把 macOS 内置的 Apple Intelligence 框架（Foundation Models、Vision、Natural
 Language、Speech、Sound Analysis）封装成 21 个 [MCP](https://modelcontextprotocol.io)
 工具，提供给 Claude Desktop、OpenAI、Gemini、Codex、Hermes 等支持 MCP 的 AI
 客户端使用。
 
-所有计算 **100% 在你的 Mac 本地完成**。不需要 API key、不走云端、数据不出本机。
+内置的 21 个工具在 Mac 上运行。MCP 客户端决定输入和结果是否发送到云端，可选扩展也可能联网。
 
 ---
 
@@ -109,7 +109,7 @@ http://127.0.0.1:11435/mcp
         "url": "http://127.0.0.1:11435/mcp",
         "transport": "streamable-http",
         "connectionTimeoutMs": 10000,
-        "requestTimeoutMs": 300000
+        "requestTimeoutMs": 330000
       }
     }
   }
@@ -120,10 +120,12 @@ http://127.0.0.1:11435/mcp
 
 ```bash
 openclaw mcp set apple-intelligence \
-  '{"url":"http://127.0.0.1:11435/mcp","transport":"streamable-http","requestTimeoutMs":300000}'
+  '{"url":"http://127.0.0.1:11435/mcp","transport":"streamable-http","connectionTimeoutMs":10000,"requestTimeoutMs":330000}'
 openclaw mcp list                        # 确认已注册
-openclaw mcp probe                       # 实际连接，列出它声明了什么
+openclaw mcp doctor apple-intelligence
 ```
+
+OpenClaw 2026.12.13 的 `openclaw mcp probe apple-intelligence` 只能在 Gateway 停止时运行。服务运行时可用 `openclaw mcp status --verbose` 检查配置。
 
 用 `openclaw mcp configure apple-intelligence` 做 per-server 调整（OpenClaw 2026.9+）：
 
@@ -154,10 +156,12 @@ hermes mcp test apple-intelligence    # 验证连接 + 工具列表
 | Key | 用途 |
 |---|---|
 | `tools.exclude` / `tools.include` | 按名称隐藏或设白名单——例如中文场景排掉那几个只支持英文的 NL 工具（见[中文支持情况](#中文支持情况)） |
-| `trust: full \| untrusted` | 设 `untrusted` 时，会写入的工具每次调用都要批准。本项目每个工具都声明了 `readOnlyHint`，只有 `synthesize_speech` 例外，所以只有它会弹批准 |
+| `trust: full \| untrusted` | Hermes 对 untrusted 服务器会忽略 `readOnlyHint`，只读工具也可能要求批准。 |
 | `protocol: auto \| stateless \| legacy` | 握手世代；对本 server 用 `auto` 即可 |
 | `timeout` / `connect_timeout` / `keepalive_interval` | 秒 |
 | `lazy: true` | 首次使用时才连接，不在 gateway 启动时连 |
+
+Hermes 1.0.0 的代理规则和协作者权限使用完整名称，例如 `mcp__apple_intelligence__vision_analyze`。服务器工具筛选仍用短名称 `vision_analyze`。
 
 ### 推荐的 host system prompt
 
@@ -207,9 +211,7 @@ You should NOT use it for:
 18 种单张图片的 Vision 任务被收进一个 `vision_analyze`（用 `mode` 参数路由），
 没拆成 18 个独立工具——实测下来这样做能明显提升 host LLM 选工具的准确度。
 
-每个工具都声明了 MCP 的 `readOnlyHint` annotation，只有 `synthesize_speech` 会写文件。
-会依 annotation 决定是否拦截调用的 host（OpenClaw 的批准模式、hermes 的 trust 分级）
-需要这个信息，否则会把每个工具都当成有写入风险。
+内置工具中只有 `synthesize_speech` 会写文件。它只创建新的 WAV，若指定路径已存在、是目录或符号链接，会拒绝写入。
 
 ### Foundation Models — 本地 LLM
 
@@ -280,7 +282,7 @@ You should NOT use it for:
 
 | 工具 | 说明 |
 |------|-------------|
-| `transcribe_audio` | 离线语音识别（zh-TW / zh-CN / en-US / ja-JP / …），已启用标点与口述模式 |
+| `transcribe_audio` | 默认返回纯文本。`include_segments=true` 返回 `{text, segments}`，每段包含从 0 开始的 ID、原文、时间戳和时长（秒）。需要语音识别权限和该语言的本地识别支持。 |
 | `synthesize_speech` | 用 AVSpeechSynthesizer 离线文字转语音 → 输出 `.wav`（默认 zh-TW Meijia） |
 | `list_voices` | 列出所有可用声音 identifier，可用 BCP-47 前缀过滤 |
 | `classify_sound` | 环境音分类（音乐、笑声、犬吠…）；输入至少 3 秒 |
@@ -362,6 +364,7 @@ Objective-C exception，整个 Swift Core 进程会被它干掉。Swift case 还
 要手动控制：
 
 ```bash
+mcp-server/venv/bin/python mcp-server/doctor.py
 bash start.sh                                           # bootstrap launchd agent
 bash stop.sh                                            # bootout launchd agent
 tail -f /tmp/apple-intel-mcp.log                        # 看 log
@@ -374,18 +377,15 @@ launchctl kickstart -k gui/$UID/com.apple-intel-mcp.server   # 强制重启
 |---|---|---|
 | `APPLE_INTEL_PORT` | `11435` | HTTP 端口 |
 | `APPLE_INTEL_CALL_TIMEOUT` | `300` | 单次 Swift Core 调用的秒数上限，超过就杀掉并重启它 |
-| `APPLE_INTEL_API_KEY` | 未设置 | 设了之后 `/mcp` 就要求 `Authorization: Bearer <值>`；不设则接受任何本机调用者 |
+| `APPLE_INTEL_API_KEY` | `http.key` | HTTP 验证密钥，环境变量优先于密钥文件。 |
 
-要不要设 `APPLE_INTEL_API_KEY`，取决于这台机器还有谁在用。Server 只绑 loopback，
-且 SDK 的 DNS rebinding 防护是开的，所以网页碰不到它——但 loopback 不区分本机
-账号，而这些工具是以「运行 server 的那个用户」身份读文件（`synthesize_speech`
-还会写文件）。多人共用的 Mac 就该设。Client 端用 header 带进来：hermes 放
-`mcp_servers.<name>.headers`，OpenClaw 用 `openclaw mcp configure <name> --header`。
-走 stdio 的不需要，那是私有管道。
+若两者都未设置，本机 HTTP 请求无需验证。要在 launchd 启用验证，请把随机密钥存入 `~/Library/Application Support/apple-intel-mcp/http.key`，设置权限为 `0600` 并重启服务。在各客户端的私有环境中将 `APPLE_INTEL_MCP_TOKEN` 设为相同值，并在 Hermes 的 `mcp_servers.apple-intelligence.headers` 或 OpenClaw 的 `mcp.servers.apple-intelligence.headers` 加入以下请求头。stdio 不受影响。
 
-`APPLE_INTEL_CALL_TIMEOUT` 是防死锁用的上界，不是速度限制——只有在 Swift Core
-完全不回应时才会触发。hermes 自己的工具调用默认也是 300 秒，两边本来就一致；
-OpenClaw 默认 60 秒，该调的是它的 `requestTimeoutMs`，不是把这个值降下来。
+```text
+Authorization: Bearer ${APPLE_INTEL_MCP_TOKEN}
+```
+
+Swift 默认超时为 300 秒。建议 Hermes 设置 `timeout: 330`、OpenClaw 设置 `requestTimeoutMs: 330000`，多留 30 秒给通信。
 
 ### Agent 生命周期集成（可选）
 
@@ -559,11 +559,15 @@ apple-intelligence-mcp/
 ├── bin/
 │   └── mcp-watchdog.sh            # 轮询 hermes/openclaw gateway，联动 mcp 状态
 ├── mcp-server/
-│   ├── server.py                  # MCPServer + SwiftBridge（约 780 行）
-│   └── requirements.txt           # mcp>=2,<3
+│   ├── server.py                  # MCPServer + SwiftBridge（约 810 行）
+│   ├── doctor.py                  # 本地 HTTP 与 launchd 健康检查
+│   ├── requirements.txt           # mcp>=2,<3, httpx2>=2.5
+│   └── tests/                     # Python 单元与 stdio 测试
 ├── swift-core/
 │   ├── Package.swift              # macOS 26、Swift 6
-│   └── Sources/AppleIntelCore/    # 约 2,650 行，一个 framework 一个 handler
+│   ├── Info.plist                 # 内嵌语音识别权限说明
+│   ├── Tests/AppleIntelCoreTests/ # Swift XCTest 测试套件
+│   └── Sources/AppleIntelCore/    # 约 2,700 行，一个 framework 一个 handler
 │       ├── main.swift             # 入口
 │       ├── CoreService.swift      # 请求路由
 │       ├── Models.swift           # IPC 类型

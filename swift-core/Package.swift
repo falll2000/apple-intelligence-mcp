@@ -1,5 +1,9 @@
 // swift-tools-version: 6.0
 import PackageDescription
+import Foundation
+
+let infoPlist = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+    .appendingPathComponent("Info.plist").path
 
 let package = Package(
     name: "AppleIntelCore",
@@ -12,7 +16,15 @@ let package = Package(
             path: "Sources/AppleIntelCore",
             swiftSettings: [
                 .swiftLanguageMode(.v6)
+            ],
+            linkerSettings: [
+                .unsafeFlags(["-Xlinker", "-sectcreate", "-Xlinker", "__TEXT",
+                              "-Xlinker", "__info_plist", "-Xlinker", infoPlist])
             ]
+        ),
+        .testTarget(
+            name: "AppleIntelCoreTests",
+            dependencies: ["AppleIntelCore"]
         )
     ]
 )

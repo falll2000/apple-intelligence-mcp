@@ -30,6 +30,8 @@ enum JSONValue: Codable, Sendable {
     case int(Int)
     case double(Double)
     case bool(Bool)
+    case array([JSONValue])
+    case object([String: JSONValue])
     case null
 
     var stringValue: String? {
@@ -61,6 +63,8 @@ enum JSONValue: Codable, Sendable {
         if let i = try? container.decode(Int.self) { self = .int(i); return }
         if let d = try? container.decode(Double.self) { self = .double(d); return }
         if let b = try? container.decode(Bool.self) { self = .bool(b); return }
+        if let a = try? container.decode([JSONValue].self) { self = .array(a); return }
+        if let o = try? container.decode([String: JSONValue].self) { self = .object(o); return }
         self = .null
     }
 
@@ -71,6 +75,8 @@ enum JSONValue: Codable, Sendable {
         case .int(let i): try container.encode(i)
         case .double(let d): try container.encode(d)
         case .bool(let b): try container.encode(b)
+        case .array(let a): try container.encode(a)
+        case .object(let o): try container.encode(o)
         case .null: try container.encodeNil()
         }
     }

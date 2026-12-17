@@ -148,8 +148,9 @@ struct CoreService {
                 return .fail(id: request.id, error: "Missing required parameter: audio_path")
             }
             let language = request.params["language"]?.stringValue ?? "zh-TW"
-            let text = try await transcribe.transcribe(audioPath: path, language: language)
-            return .ok(id: request.id, result: ["text": .string(text)])
+            let result = try await transcribe.transcribe(audioPath: path, language: language)
+            let includeSegments = request.params["include_segments"]?.boolValue ?? false
+            return .ok(id: request.id, result: result.ipcResult(includeSegments: includeSegments))
 
         // ── classify_image: image content classification ──
         case "classify_image":

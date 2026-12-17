@@ -2,13 +2,13 @@
 
 [English](README.md) | **繁體中文** | [简体中文](README.zh-Hans.md)
 
-[![Python syntax](https://github.com/falll2000/apple-intelligence-mcp/actions/workflows/python.yml/badge.svg)](https://github.com/falll2000/apple-intelligence-mcp/actions/workflows/python.yml)
+[![MCP tests](https://github.com/falll2000/apple-intelligence-mcp/actions/workflows/python.yml/badge.svg)](https://github.com/falll2000/apple-intelligence-mcp/actions/workflows/python.yml)
 
 把 macOS 內建的 Apple Intelligence 框架（Foundation Models、Vision、Natural
 Language、Speech、Sound Analysis）包成 21 個 [MCP](https://modelcontextprotocol.io)
 工具，給 Claude Desktop、OpenAI、Gemini、Codex、Hermes 等支援 MCP 的 AI 客戶端使用。
 
-所有運算 **100% 在你的 Mac 本機跑**。不用 API key、不打雲端、資料不離開機器。
+內建的 21 支工具在 Mac 上運算。MCP 客戶端決定輸入與結果是否送往雲端，選用的擴充工具也可能連網。
 
 ---
 
@@ -108,7 +108,7 @@ http://127.0.0.1:11435/mcp
         "url": "http://127.0.0.1:11435/mcp",
         "transport": "streamable-http",
         "connectionTimeoutMs": 10000,
-        "requestTimeoutMs": 300000
+        "requestTimeoutMs": 330000
       }
     }
   }
@@ -119,10 +119,12 @@ http://127.0.0.1:11435/mcp
 
 ```bash
 openclaw mcp set apple-intelligence \
-  '{"url":"http://127.0.0.1:11435/mcp","transport":"streamable-http","requestTimeoutMs":300000}'
+  '{"url":"http://127.0.0.1:11435/mcp","transport":"streamable-http","connectionTimeoutMs":10000,"requestTimeoutMs":330000}'
 openclaw mcp list                        # 確認已註冊
-openclaw mcp probe                       # 實際連線，列出它宣告了什麼
+openclaw mcp doctor apple-intelligence
 ```
+
+OpenClaw 2026.12.13 的 `openclaw mcp probe apple-intelligence` 只能在 Gateway 停止時執行。服務運行時可用 `openclaw mcp status --verbose` 檢查設定。
 
 用 `openclaw mcp configure apple-intelligence` 做 per-server 調整（OpenClaw 2026.9+）：
 
@@ -153,10 +155,12 @@ hermes mcp test apple-intelligence    # 驗證連線 + 工具列表
 | Key | 用途 |
 |---|---|
 | `tools.exclude` / `tools.include` | 依名稱隱藏或設白名單——例如中文場景排掉那幾個只支援英文的 NL 工具（見[中文支援狀況](#中文支援狀況)） |
-| `trust: full \| untrusted` | 設 `untrusted` 時，會寫入的工具每次呼叫都要核准。本專案每支工具都宣告了 `readOnlyHint`，只有 `synthesize_speech` 例外，所以只有它會跳核准 |
+| `trust: full \| untrusted` | Hermes 對 untrusted 伺服器會忽略 `readOnlyHint`，唯讀工具也可能要求核准。 |
 | `protocol: auto \| stateless \| legacy` | 握手世代；對本 server 用 `auto` 即可 |
 | `timeout` / `connect_timeout` / `keepalive_interval` | 秒 |
 | `lazy: true` | 首次使用時才連線，不在 gateway 啟動時連 |
+
+Hermes 1.0.0 的代理規則與協作者權限使用完整名稱，例如 `mcp__apple_intelligence__vision_analyze`。伺服器工具篩選仍用短名稱 `vision_analyze`。
 
 ### 推薦的 host system prompt
 
@@ -206,9 +210,7 @@ You should NOT use it for:
 18 種單張圖片的 Vision 任務被收進一支 `vision_analyze`（用 `mode` 參數路由），
 沒拆成 18 支獨立工具——實測這樣做能明顯提升 host LLM 選工具的準確度。
 
-每支工具都宣告了 MCP 的 `readOnlyHint` annotation，只有 `synthesize_speech` 會寫檔。
-會依 annotation 決定是否攔截呼叫的 host（OpenClaw 的核准模式、hermes 的 trust 分級）
-需要這個資訊，否則會把每支工具都當成有寫入風險。
+內建工具中只有 `synthesize_speech` 會寫檔。它只建立新的 WAV，若指定路徑已存在、是目錄或符號連結，會拒絕寫入。
 
 ### Foundation Models — 本機 LLM
 
@@ -279,7 +281,7 @@ You should NOT use it for:
 
 | 工具 | 說明 |
 |------|-------------|
-| `transcribe_audio` | 離線語音辨識（zh-TW / zh-CN / en-US / ja-JP / …），已開啟標點與口述模式 |
+| `transcribe_audio` | 預設回傳純文字。`include_segments=true` 回傳 `{text, segments}`，每段包含從 0 起算的 ID、原文、時間戳與時長（秒）。需要語音辨識權限及該語言的本機辨識支援。 |
 | `synthesize_speech` | 用 AVSpeechSynthesizer 離線文字轉語音 → 輸出 `.wav`（預設 zh-TW Meijia） |
 | `list_voices` | 列出所有可用的聲音 identifier，可用 BCP-47 前綴過濾 |
 | `classify_sound` | 環境音分類（音樂、笑聲、犬吠…）；輸入至少 3 秒 |
@@ -361,6 +363,7 @@ sandbox 環境跑。Sandbox runner 會誤報 `CVPixelBuffer`、`ANECF`、
 要手動操作：
 
 ```bash
+mcp-server/venv/bin/python mcp-server/doctor.py
 bash start.sh                                           # bootstrap launchd agent
 bash stop.sh                                            # bootout launchd agent
 tail -f /tmp/apple-intel-mcp.log                        # 看 log
@@ -373,18 +376,15 @@ launchctl kickstart -k gui/$UID/com.apple-intel-mcp.server   # 強制重啟
 |---|---|---|
 | `APPLE_INTEL_PORT` | `11435` | HTTP 埠 |
 | `APPLE_INTEL_CALL_TIMEOUT` | `300` | 單次 Swift Core 呼叫的秒數上限，超過就殺掉並重啟它 |
-| `APPLE_INTEL_API_KEY` | 未設定 | 設了之後 `/mcp` 就要求 `Authorization: Bearer <值>`；不設則接受任何本機呼叫者 |
+| `APPLE_INTEL_API_KEY` | `http.key` | HTTP 驗證金鑰，環境變數優先於金鑰檔。 |
 
-要不要設 `APPLE_INTEL_API_KEY`，取決於這台機器還有誰在用。Server 只綁 loopback，
-且 SDK 的 DNS rebinding 防護是開的，所以網頁碰不到它——但 loopback 不區分本機
-帳號，而這些工具是以「執行 server 的那個使用者」身分讀檔（`synthesize_speech`
-還會寫檔）。多人共用的 Mac 就該設。Client 端用 header 帶進來：hermes 放
-`mcp_servers.<name>.headers`，OpenClaw 用 `openclaw mcp configure <name> --header`。
-走 stdio 的不需要，那是私有管道。
+若兩者都未設定，本機 HTTP 請求不需要驗證。要在 launchd 啟用驗證，請把隨機金鑰存入 `~/Library/Application Support/apple-intel-mcp/http.key`，設權限為 `0600` 並重啟服務。在各客戶端的私有環境中將 `APPLE_INTEL_MCP_TOKEN` 設為相同值，並在 Hermes 的 `mcp_servers.apple-intelligence.headers` 或 OpenClaw 的 `mcp.servers.apple-intelligence.headers` 加入下列標頭。stdio 不受影響。
 
-`APPLE_INTEL_CALL_TIMEOUT` 是防當機用的上界，不是速度限制——只有在 Swift Core
-完全不回應時才會觸發。hermes 自己的工具呼叫預設也是 300 秒，兩邊本來就一致；
-OpenClaw 預設 60 秒，該調的是它的 `requestTimeoutMs`，不是把這個值降下來。
+```text
+Authorization: Bearer ${APPLE_INTEL_MCP_TOKEN}
+```
+
+Swift 預設逾時為 300 秒。建議 Hermes 設 `timeout: 330`、OpenClaw 設 `requestTimeoutMs: 330000`，多留 30 秒給通訊。
 
 ### Agent 生命週期整合（選用）
 
@@ -544,7 +544,7 @@ SoundHandler.swift         ← SoundAnalysis：環境音分類
    WHEN / NOT-FOR 格式寫清楚，內部呼叫 `await bridge.call("<tool_name>", {...})`。
 5. 重新 build Swift（`swift build -c release`），重啟 MCP
    （`launchctl kickstart -k gui/$UID/com.apple-intel-mcp.server`）。
-6. 兩份 README（這份跟 [README.md](README.md)）都記得更新。
+6. 三份 README（[README.md](README.md)、這份、[简体](README.zh-Hans.md)）都記得更新。
 
 ---
 
@@ -558,11 +558,15 @@ apple-intelligence-mcp/
 ├── bin/
 │   └── mcp-watchdog.sh            # 輪詢 hermes/openclaw gateway，連動 mcp 狀態
 ├── mcp-server/
-│   ├── server.py                  # MCPServer + SwiftBridge（約 780 行）
-│   └── requirements.txt           # mcp>=2,<3
+│   ├── server.py                  # MCPServer + SwiftBridge（約 810 行）
+│   ├── doctor.py                  # 本機 HTTP 與 launchd 健康檢查
+│   ├── requirements.txt           # mcp>=2,<3, httpx2>=2.5
+│   └── tests/                     # Python 單元與 stdio 測試
 ├── swift-core/
 │   ├── Package.swift              # macOS 26、Swift 6
-│   └── Sources/AppleIntelCore/    # 約 2,650 行，一個 framework 一支 handler
+│   ├── Info.plist                 # 內嵌語音辨識權限說明
+│   ├── Tests/AppleIntelCoreTests/ # Swift XCTest 測試套件
+│   └── Sources/AppleIntelCore/    # 約 2,700 行，一個 framework 一支 handler
 │       ├── main.swift             # 進入點
 │       ├── CoreService.swift      # 請求路由
 │       ├── Models.swift           # IPC 型別

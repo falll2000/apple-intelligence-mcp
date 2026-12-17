@@ -20,6 +20,7 @@ import sys
 import uuid
 import logging
 from pathlib import Path
+from typing import Literal
 
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
@@ -40,9 +41,19 @@ SWIFT_BIN = SCRIPT_DIR / "swift-core" / ".build" / "release" / "AppleIntelCore"
 # callback never fires would hold the bridge lock forever and wedge every later call.
 CALL_TIMEOUT_SECONDS = float(os.environ.get("APPLE_INTEL_CALL_TIMEOUT", "300"))
 
-# Optional shared secret for the HTTP transport. Unset (the default) the server
-# behaves exactly as before and accepts any local caller.
-API_KEY = os.environ.get("APPLE_INTEL_API_KEY", "")
+KEY_FILE = Path.home() / "Library/Application Support/apple-intel-mcp/http.key"
+
+
+def _http_api_key() -> str:
+    if key := os.environ.get("APPLE_INTEL_API_KEY", "").strip():
+        return key
+    try:
+        key = KEY_FILE.read_text(encoding="utf-8").strip()
+    except FileNotFoundError:
+        return ""
+    if not key:
+        raise RuntimeError(f"Empty HTTP key file: {KEY_FILE}")
+    return key
 
 
 class SwiftBridge:
@@ -52,8 +63,9 @@ class SwiftBridge:
         self._proc: subprocess.Popen | None = None
         self._lock = asyncio.Lock()
 
-    def _ensure_started(self):
-        if self._proc is None or self._proc.poll() is not None:
+    async def _exchange(self, line: str) -> str:
+        starting = self._proc is None or self._proc.poll() is not None
+        if starting:
             if not SWIFT_BIN.exists():
                 raise RuntimeError(
                     f"Swift binary not found: {SWIFT_BIN}\n"
@@ -61,26 +73,30 @@ class SwiftBridge:
                 )
             log.info(f"Starting Swift Core Service: {SWIFT_BIN}")
             self._proc = subprocess.Popen(
-                [str(SWIFT_BIN)],
-                stdin=subprocess.PIPE,
-                stdout=subprocess.PIPE,
-                stderr=sys.stderr,
-                text=True,
-                bufsize=1,
+                [str(SWIFT_BIN)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                stderr=sys.stderr, text=True, encoding="utf-8", bufsize=1,
             )
-            ready_line = self._proc.stdout.readline()
-            log.info(f"Swift Core response: {ready_line.strip()}")
 
-    def _exchange(self, line: str) -> str:
-        """One blocking request/response round-trip.
+        # Bind this worker to one process. A cancelled worker must never touch
+        # the next call's pipes, even if its thread has not started yet.
+        proc = self._proc
 
-        Runs in a worker thread so asyncio.wait_for can actually interrupt it and so
-        pipe I/O does not stall the event loop for the duration of a Swift call.
-        """
-        self._ensure_started()
-        self._proc.stdin.write(line)
-        self._proc.stdin.flush()
-        return self._proc.stdout.readline()
+        def exchange():
+            if starting:
+                ready_line = proc.stdout.readline()
+                if not ready_line:
+                    raise RuntimeError("Swift Core exited before reporting ready")
+                try:
+                    ready = json.loads(ready_line)
+                except json.JSONDecodeError as exc:
+                    raise RuntimeError(f"Swift Core failed to initialize: {ready_line.strip()!r}") from exc
+                if ready.get("status") != "ready":
+                    raise RuntimeError("Swift Core failed to initialize")
+            proc.stdin.write(line)
+            proc.stdin.flush()
+            return proc.stdout.readline()
+
+        return await asyncio.to_thread(exchange)
 
     def _discard(self):
         """Kill and reap a broken Swift Core so it cannot linger as an orphan."""
@@ -99,18 +115,24 @@ class SwiftBridge:
             line = json.dumps(request, ensure_ascii=False) + "\n"
             try:
                 response_line = await asyncio.wait_for(
-                    asyncio.to_thread(self._exchange, line),
+                    self._exchange(line),
                     timeout=CALL_TIMEOUT_SECONDS,
                 )
                 if not response_line:
                     raise RuntimeError("Swift Core did not respond (process may have exited)")
-                return json.loads(response_line)
+                response = json.loads(response_line)
+                if response.get("id") != request["id"]:
+                    raise RuntimeError("Swift Core response ID mismatch")
+                return response
+            except asyncio.CancelledError:
+                self._discard()
+                raise
             except asyncio.TimeoutError:
                 # Killing the process unblocks the worker thread still sitting in readline.
                 self._discard()
                 raise ToolError(
                     f"Swift Core timed out after {CALL_TIMEOUT_SECONDS:.0f}s on '{tool}'. "
-                    "It was restarted; retry the call."
+                    "The next call will start a new process."
                 ) from None
             except Exception as e:
                 self._discard()
@@ -173,11 +195,8 @@ mcp = MCPServer(
 # Tool annotations. Every tool here reads local files or runs a local model;
 # only synthesize_speech writes to disk. Clients that gate tool calls on
 # readOnlyHint treat a missing annotation as write-capable, so declare it.
-# destructiveHint is spelled out for the writing tool rather than left unset:
-# synthesize_speech removes whatever sits at output_path before writing, and
-# hosts that read the full annotation set decide on that flag first.
 _READ_ONLY = ToolAnnotations(readOnlyHint=True)
-_WRITES_FILE = ToolAnnotations(readOnlyHint=False, destructiveHint=True)
+_WRITES_FILE = ToolAnnotations(readOnlyHint=False, destructiveHint=False)
 
 
 # ─────────────────────────────────────────────────────────────
@@ -216,7 +235,7 @@ _VISION_MODES: dict[str, str] = {
 @mcp.tool(annotations=_READ_ONLY)
 async def vision_analyze(
     image_path: str,
-    mode: str,
+    mode: Literal[tuple(_VISION_MODES)],
     upper_body_only: bool = False,
 ) -> dict:
     """
@@ -362,7 +381,7 @@ async def generate_text(prompt: str, system_prompt: str = "") -> str:
 @mcp.tool(annotations=_READ_ONLY)
 async def generate_text_structured(
     prompt: str,
-    schema: str = "summarize",
+    schema: Literal["list", "classify", "summarize", "extract", "qa"] = "summarize",
     system_prompt: str = "",
 ) -> dict:
     """
@@ -471,7 +490,9 @@ async def proofread_text(text: str) -> str:
 
 
 @mcp.tool(annotations=_READ_ONLY)
-async def rewrite_text(text: str, tone: str = "concise") -> str:
+async def rewrite_text(
+    text: str, tone: Literal["formal", "casual", "concise", "friendly", "professional"] = "concise",
+) -> str:
     """
     Rewrite user-supplied text in a different tone while preserving meaning,
     language, and Discord syntax.
@@ -496,7 +517,7 @@ async def rewrite_text(text: str, tone: str = "concise") -> str:
 
 
 @mcp.tool(annotations=_READ_ONLY)
-async def summarize_text(text: str, length: str = "medium") -> str:
+async def summarize_text(text: str, length: Literal["short", "medium", "long"] = "medium") -> str:
     """
     Condense user-supplied text while preserving key info and language.
     Returns flowing prose (not bullet points — for structured summary use
@@ -538,7 +559,7 @@ async def analyze_text(text: str) -> dict:
 
 
 @mcp.tool(annotations=_READ_ONLY)
-async def tokenize_text(text: str, unit: str = "word") -> dict:
+async def tokenize_text(text: str, unit: Literal["word", "sentence", "paragraph"] = "word") -> dict:
     """
     Split text into words, sentences, or paragraphs (multilingual).
 
@@ -614,7 +635,9 @@ async def sentence_similarity(
 # ─────────────────────────────────────────────────────────────
 
 @mcp.tool(annotations=_READ_ONLY)
-async def transcribe_audio(audio_path: str, language: str = "zh-TW") -> str:
+async def transcribe_audio(
+    audio_path: str, language: str = "zh-TW", include_segments: bool = False,
+) -> str | dict:
     """
     Offline speech-to-text on a local audio file.
 
@@ -625,10 +648,16 @@ async def transcribe_audio(audio_path: str, language: str = "zh-TW") -> str:
     Args:
         audio_path: absolute path (m4a/mp3/wav/...).
         language: BCP-47 code (zh-TW / zh-CN / en-US / ja-JP / ...).
+        include_segments: default False returns the original transcript string.
+            True returns {text, segments}. Each segment has a zero-based id, raw
+            text, timestamp and duration in seconds from Apple Speech.
     """
-    return _unwrap(await bridge.call("transcribe_audio", {
-        "audio_path": audio_path, "language": language,
-    }), key="text")
+    result = _unwrap(await bridge.call("transcribe_audio", {
+        "audio_path": audio_path, "language": language, "include_segments": include_segments,
+    }))
+    if include_segments and "segments" not in result:
+        raise ToolError("Swift Core lacks segment support. Rebuild the release binary.")
+    return result if include_segments else result["text"]
 
 
 @mcp.tool(annotations=_READ_ONLY)
@@ -666,7 +695,7 @@ async def synthesize_speech(
             code (e.g. "zh-TW", "en-US", "ja-JP"). Empty → defaults to zh-TW
             system voice. Use `list_voices` to discover identifiers.
         rate: optional. 0.0–1.0. Empty/0 → system default (~0.5).
-        output_path: optional absolute path for the .wav. Empty → temp file,
+        output_path: optional absolute path for a new .wav. Existing paths are rejected. Empty → temp file,
             actual path returned in the result.
 
     Returns dict with: output_path, duration_seconds, voice_used.
@@ -711,8 +740,9 @@ async def list_voices(language: str = "") -> dict:
 try:
     import local_ext
     local_ext.register(mcp, bridge, _unwrap, _VISION_MODES, log)
-except ImportError:
-    pass
+except ImportError as exc:
+    if exc.name != "local_ext":
+        log.exception("Local extension failed to load")
 
 
 def _bearer_guard(app, expected: str):
@@ -750,16 +780,17 @@ def _bearer_guard(app, expected: str):
 
 def _run_http(port: int):
     """Serve streamable HTTP, wrapping the app in the bearer guard when a key is set."""
-    if not API_KEY:
+    key = _http_api_key()
+    if not key:
         mcp.run(transport="streamable-http", host="127.0.0.1", port=port)
         return
 
     import uvicorn
 
-    log.info("APPLE_INTEL_API_KEY is set; requiring Authorization: Bearer on /mcp")
+    log.info("Requiring bearer authorization on /mcp")
     app = mcp.streamable_http_app(host="127.0.0.1")
     uvicorn.run(
-        _bearer_guard(app, API_KEY),
+        _bearer_guard(app, key),
         host="127.0.0.1",
         port=port,
         log_level=mcp.settings.log_level.lower(),

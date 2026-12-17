@@ -11,6 +11,26 @@ struct SpeechSynthResult: Sendable {
 
 struct SpeechSynthHandler: Sendable {
 
+    static func outputURL(for path: String?) throws -> URL {
+        guard let path, !path.isEmpty else {
+            return FileManager.default.temporaryDirectory.appendingPathComponent("tts-\(UUID().uuidString).wav")
+        }
+        guard path.hasPrefix("/"), !path.hasSuffix("/") else {
+            throw HandlerError.invalidInput("output_path must be an absolute .wav path")
+        }
+        let url = URL(fileURLWithPath: path)
+        guard url.pathExtension.lowercased() == "wav" else {
+            throw HandlerError.invalidInput("output_path must be an absolute .wav path")
+        }
+        let files = FileManager.default
+        let resolvedPath = url.path
+        guard !files.fileExists(atPath: resolvedPath),
+              (try? files.destinationOfSymbolicLink(atPath: resolvedPath)) == nil else {
+            throw HandlerError.invalidInput("output_path already exists")
+        }
+        return url
+    }
+
     /// text -> wav file. If outputPath is nil/empty, write to a temp directory and return the actual path.
     /// voice: either a voice identifier (for example `com.apple.voice.compact.zh-TW.Meijia`)
     ///        or a BCP-47 language code (for example `zh-TW`, `en-US`, `ja-JP`).
@@ -26,16 +46,12 @@ struct SpeechSynthHandler: Sendable {
             throw HandlerError.invalidInput("text must not be empty")
         }
 
-        let outputURL: URL = {
-            if let outputPath = outputPath, !outputPath.isEmpty {
-                return URL(fileURLWithPath: outputPath)
-            }
-            let filename = "tts-\(UUID().uuidString).wav"
-            return FileManager.default.temporaryDirectory.appendingPathComponent(filename)
-        }()
-
-        // Delete an existing file first; AVAudioFile(forWriting:) does not overwrite.
-        try? FileManager.default.removeItem(at: outputURL)
+        let outputURL = try Self.outputURL(for: outputPath)
+        let files = FileManager.default
+        let staging = outputURL.deletingLastPathComponent().appendingPathComponent(".tts-\(UUID().uuidString)")
+        try files.createDirectory(at: staging, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        defer { try? files.removeItem(at: staging) }
+        let temporary = staging.appendingPathComponent("audio.wav")
 
         let utterance = AVSpeechUtterance(string: text)
         utterance.voice = Self.resolveVoice(voice)
@@ -43,7 +59,7 @@ struct SpeechSynthHandler: Sendable {
             utterance.rate = rate
         }
 
-        let writer = AudioFileWriter(url: outputURL)
+        let writer = AudioFileWriter(url: temporary)
 
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
             let resumer = ContinuationResumer(continuation)
@@ -72,6 +88,8 @@ struct SpeechSynthHandler: Sendable {
         // finalizes the WAV header when the file object goes away. Skipping this
         // leaves a header claiming zero frames, so readers see a 0-second file.
         writer.close()
+        // Publish the finalized WAV only if the destination is still unused.
+        try files.moveItem(at: temporary, to: outputURL)
 
         let duration = writer.duration
         let voiceUsed = utterance.voice?.identifier ?? "default"

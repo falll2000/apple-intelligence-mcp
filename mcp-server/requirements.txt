@@ -2,3 +2,4 @@
 # run(), and only ToolError reaches the client with its message intact.
 # server.py targets that API, so 1.x will not run it.
 mcp>=2,<3
+httpx2>=2.5

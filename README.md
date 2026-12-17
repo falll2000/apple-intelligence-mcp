@@ -2,15 +2,14 @@
 
 **English** | [繁體中文](README.zh-Hant.md) | [简体中文](README.zh-Hans.md)
 
-[![Python syntax](https://github.com/falll2000/apple-intelligence-mcp/actions/workflows/python.yml/badge.svg)](https://github.com/falll2000/apple-intelligence-mcp/actions/workflows/python.yml)
+[![MCP tests](https://github.com/falll2000/apple-intelligence-mcp/actions/workflows/python.yml/badge.svg)](https://github.com/falll2000/apple-intelligence-mcp/actions/workflows/python.yml)
 
 A [Model Context Protocol](https://modelcontextprotocol.io) server that exposes
 Apple's on-device AI stack — **Foundation Models, Vision, Natural Language,
 Speech, and Sound Analysis** — as 21 tools any MCP-speaking client can call
 (Claude Desktop, OpenAI, Gemini, Codex, Hermes, …).
 
-Everything runs **100% on-device**. No API keys, no cloud round-trips, no data
-leaves your Mac.
+The 21 built-in tools run on your Mac. Your MCP client controls where it sends inputs and results. Optional extensions may access the network.
 
 ---
 
@@ -111,7 +110,7 @@ let OpenClaw spawn the process):
         "url": "http://127.0.0.1:11435/mcp",
         "transport": "streamable-http",
         "connectionTimeoutMs": 10000,
-        "requestTimeoutMs": 300000
+        "requestTimeoutMs": 330000
       }
     }
   }
@@ -122,10 +121,12 @@ Or register it from the CLI without editing the file:
 
 ```bash
 openclaw mcp set apple-intelligence \
-  '{"url":"http://127.0.0.1:11435/mcp","transport":"streamable-http","requestTimeoutMs":300000}'
+  '{"url":"http://127.0.0.1:11435/mcp","transport":"streamable-http","connectionTimeoutMs":10000,"requestTimeoutMs":330000}'
 openclaw mcp list                        # verify it registered
-openclaw mcp probe                       # connect and list what it advertises
+openclaw mcp doctor apple-intelligence
 ```
+
+In OpenClaw 2026.12.13, `openclaw mcp probe apple-intelligence` requires a stopped Gateway. Use `openclaw mcp status --verbose` to inspect settings while it is running.
 
 Per-server tuning with `openclaw mcp configure apple-intelligence` (OpenClaw 2026.9+):
 
@@ -156,10 +157,12 @@ Per-server keys under `mcp_servers.apple-intelligence` in `~/.hermes/config.yaml
 | Key | Use |
 |---|---|
 | `tools.exclude` / `tools.include` | Hide or whitelist tools by name — e.g. exclude the English-only NL tools for Chinese-heavy use (see [Language coverage](#language-coverage)) |
-| `trust: full \| untrusted` | On `untrusted`, write-capable tools need approval per call. Every tool here declares `readOnlyHint` except `synthesize_speech`, so only that one prompts |
+| `trust: full \| untrusted` | Hermes ignores `readOnlyHint` for untrusted servers. Even read-only calls may require approval. |
 | `protocol: auto \| stateless \| legacy` | Handshake era; `auto` is correct for this server |
 | `timeout` / `connect_timeout` / `keepalive_interval` | Seconds |
 | `lazy: true` | Connect on first use instead of at gateway startup |
+
+Hermes 1.0.0 registers names such as `mcp__apple_intelligence__vision_analyze`. Use the full name in agent rules and collaborator permissions, and the short name `vision_analyze` in server filters.
 
 ### Recommended host system prompt
 
@@ -210,9 +213,7 @@ The 18 single-image Vision capabilities are routed through one tool
 (`vision_analyze`) with a `mode` parameter, instead of 18 individual tools —
 this measurably improves host-LLM tool-selection accuracy.
 
-Every tool declares an MCP `readOnlyHint` annotation; `synthesize_speech` is the
-only one that writes to disk. Hosts that gate calls on annotations — OpenClaw's
-approval posture, hermes' trust tiers — depend on this being present.
+Among the built-in tools, only `synthesize_speech` writes a file. It creates a new WAV file and rejects existing paths, directories and symlinks.
 
 ### Foundation Models — on-device LLM
 
@@ -285,7 +286,7 @@ two images, or a custom model — not a single image path):
 
 | Tool | Description |
 |------|-------------|
-| `transcribe_audio` | Offline STT (zh-TW / zh-CN / en-US / ja-JP / …). Punctuation + dictation hints enabled |
+| `transcribe_audio` | Returns plain text by default. Set `include_segments=true` for `{text, segments}` with zero-based IDs, raw text, timestamps and durations in seconds. Requires speech permission and on-device support for the locale. |
 | `synthesize_speech` | Offline TTS via AVSpeechSynthesizer → `.wav` (zh-TW Meijia by default) |
 | `list_voices` | Discover voice identifiers, filterable by BCP-47 prefix |
 | `classify_sound` | Classify ambient audio (music, laughter, dog bark, …). Needs ≥ 3 s input |
@@ -370,6 +371,7 @@ another unsandboxed local process. Sandboxed runners produce false
 on crash. Manual control:
 
 ```bash
+mcp-server/venv/bin/python mcp-server/doctor.py
 bash start.sh                                           # bootstrap launchd agent
 bash stop.sh                                            # bootout launchd agent
 tail -f /tmp/apple-intel-mcp.log                        # logs
@@ -383,20 +385,15 @@ directly):
 |---|---|---|
 | `APPLE_INTEL_PORT` | `11435` | HTTP port |
 | `APPLE_INTEL_CALL_TIMEOUT` | `300` | Seconds one Swift Core call may take before the bridge kills and restarts it |
-| `APPLE_INTEL_API_KEY` | unset | When set, `/mcp` requires `Authorization: Bearer <value>`. Unset, any local caller is accepted |
+| `APPLE_INTEL_API_KEY` | `http.key` | Optional HTTP bearer token. The environment variable overrides the key file. |
 
-Whether you need `APPLE_INTEL_API_KEY` depends on who else uses the machine. The
-server binds to loopback and the SDK's DNS-rebinding protection is on, so a web
-page cannot reach it — but loopback does not separate local accounts, and these
-tools read files as whoever runs the server (and write them, via
-`synthesize_speech`). On a shared Mac, set it. Clients pass it as a header:
-hermes `mcp_servers.<name>.headers`, OpenClaw `openclaw mcp configure <name>
---header`. stdio callers need nothing — that transport is a private pipe.
+The HTTP server accepts local callers without authentication if neither source is configured. To require a token under launchd, store a random token in `~/Library/Application Support/apple-intel-mcp/http.key` with permissions `0600` and restart the server. Set `APPLE_INTEL_MCP_TOKEN` to the same value in each client’s private environment. Configure the following header under Hermes `mcp_servers.apple-intelligence.headers` or OpenClaw `mcp.servers.apple-intelligence.headers`. stdio is unaffected.
 
-`APPLE_INTEL_CALL_TIMEOUT` is a hang guard, not a speed limit — it only fires when
-the Swift Core stops answering at all. hermes ships a matching 300 s tool-call
-default, so the two already agree; OpenClaw defaults to 60 s, so raise
-`requestTimeoutMs` on that side rather than lowering this one.
+```text
+Authorization: Bearer ${APPLE_INTEL_MCP_TOKEN}
+```
+
+Allow 30 seconds beyond the Swift timeout for transport overhead. Use Hermes `timeout: 330` and OpenClaw `requestTimeoutMs: 330000` with the default 300-second Swift timeout.
 
 ### Agent lifecycle integration (optional)
 
@@ -576,7 +573,7 @@ SoundHandler.swift         ← SoundAnalysis: ambient sound classification
 3. In `CoreService.swift`, add a `case "<tool_name>":` that decodes params and calls the handler.
 4. In `mcp-server/server.py`, add an `@mcp.tool()` function with WHEN/NOT-FOR docstring and an `await bridge.call("<tool_name>", {...})`.
 5. Rebuild Swift (`swift build -c release`), restart MCP (`launchctl kickstart -k gui/$UID/com.apple-intel-mcp.server`).
-6. Document in this README + `README.zh-Hant.md`.
+6. Document in all three READMEs (`README.md`, `README.zh-Hant.md`, `README.zh-Hans.md`).
 
 ---
 
@@ -590,11 +587,15 @@ apple-intelligence-mcp/
 ├── bin/
 │   └── mcp-watchdog.sh            # polls hermes/openclaw gateways, syncs mcp state
 ├── mcp-server/
-│   ├── server.py                  # MCPServer + SwiftBridge (~780 LOC)
-│   └── requirements.txt           # mcp>=2,<3
+│   ├── server.py                  # MCPServer + SwiftBridge (~810 LOC)
+│   ├── doctor.py                  # live HTTP + launchd health check
+│   ├── requirements.txt           # mcp>=2,<3, httpx2>=2.5
+│   └── tests/                     # Python unit & stdio smoke tests
 ├── swift-core/
 │   ├── Package.swift              # macOS 26, Swift 6
-│   └── Sources/AppleIntelCore/    # ~2,650 LOC, one handler per framework
+│   ├── Info.plist                 # embedded speech recognition usage description
+│   ├── Tests/AppleIntelCoreTests/ # Swift XCTest suite
+│   └── Sources/AppleIntelCore/    # ~2,700 LOC, one handler per framework
 │       ├── main.swift             # entry point
 │       ├── CoreService.swift      # request router
 │       ├── Models.swift           # IPC types
