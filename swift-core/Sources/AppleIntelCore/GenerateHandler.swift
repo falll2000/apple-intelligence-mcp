@@ -36,44 +36,74 @@ struct QAOutput: Codable {
 // MARK: - Foundation Models (local LLM)
 
 actor GenerateHandler {
-    // Each MCP tool call is independent; no cross-call conversation memory is needed.
-    // Create a new session each time to avoid context window growth.
-    private func makeSession(systemPrompt: String?) -> LanguageModelSession {
-        if let system = systemPrompt, !system.isEmpty {
-            return LanguageModelSession(instructions: system)
-        }
-        return LanguageModelSession()
+    func modelInfo() -> FoundationModelInfo {
+        FoundationModelProvider.modelInfo()
     }
 
-    func generate(prompt: String, systemPrompt: String?) async throws -> String {
-        let s = makeSession(systemPrompt: systemPrompt)
-        let response = try await s.respond(to: prompt)
-        return response.content
+    func generate(
+        prompt: String,
+        systemPrompt: String?,
+        imagePaths: [String] = [],
+        enableVisionTools: Bool = false
+    ) async throws -> String {
+        try await FoundationModelProvider.respondText(
+            prompt: prompt,
+            systemPrompt: systemPrompt,
+            imagePaths: imagePaths,
+            enableVisionTools: enableVisionTools
+        )
     }
 
     // ── Structured generation: have the LLM output JSON objects directly ──
     // Supported schemas: list / classify / summarize / extract / qa
-    func generateStructured(prompt: String, schema: String, systemPrompt: String?) async throws -> String {
-        let s = makeSession(systemPrompt: systemPrompt)
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-
+    func generateStructured(
+        prompt: String,
+        schema: String,
+        systemPrompt: String?,
+        imagePaths: [String] = [],
+        enableVisionTools: Bool = false
+    ) async throws -> String {
         switch schema {
         case "list":
-            let r = try await s.respond(to: prompt, generating: StructuredList.self)
-            return String(data: try encoder.encode(r.content), encoding: .utf8) ?? "{}"
+            return try await FoundationModelProvider.respondStructured(
+                prompt: prompt,
+                generating: StructuredList.self,
+                systemPrompt: systemPrompt,
+                imagePaths: imagePaths,
+                enableVisionTools: enableVisionTools
+            )
         case "classify":
-            let r = try await s.respond(to: prompt, generating: ClassificationOutput.self)
-            return String(data: try encoder.encode(r.content), encoding: .utf8) ?? "{}"
+            return try await FoundationModelProvider.respondStructured(
+                prompt: prompt,
+                generating: ClassificationOutput.self,
+                systemPrompt: systemPrompt,
+                imagePaths: imagePaths,
+                enableVisionTools: enableVisionTools
+            )
         case "summarize":
-            let r = try await s.respond(to: prompt, generating: SummaryOutput.self)
-            return String(data: try encoder.encode(r.content), encoding: .utf8) ?? "{}"
+            return try await FoundationModelProvider.respondStructured(
+                prompt: prompt,
+                generating: SummaryOutput.self,
+                systemPrompt: systemPrompt,
+                imagePaths: imagePaths,
+                enableVisionTools: enableVisionTools
+            )
         case "extract":
-            let r = try await s.respond(to: prompt, generating: ExtractionOutput.self)
-            return String(data: try encoder.encode(r.content), encoding: .utf8) ?? "{}"
+            return try await FoundationModelProvider.respondStructured(
+                prompt: prompt,
+                generating: ExtractionOutput.self,
+                systemPrompt: systemPrompt,
+                imagePaths: imagePaths,
+                enableVisionTools: enableVisionTools
+            )
         case "qa":
-            let r = try await s.respond(to: prompt, generating: QAOutput.self)
-            return String(data: try encoder.encode(r.content), encoding: .utf8) ?? "{}"
+            return try await FoundationModelProvider.respondStructured(
+                prompt: prompt,
+                generating: QAOutput.self,
+                systemPrompt: systemPrompt,
+                imagePaths: imagePaths,
+                enableVisionTools: enableVisionTools
+            )
         default:
             throw HandlerError.invalidInput("Unknown schema: \(schema). Supported schemas: list, classify, summarize, extract, qa")
         }

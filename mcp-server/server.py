@@ -357,13 +357,34 @@ async def detect_objects(
 # ─────────────────────────────────────────────────────────────
 
 @mcp.tool(annotations=_READ_ONLY)
-async def generate_text(prompt: str, system_prompt: str = "") -> str:
+async def get_model_info() -> dict:
     """
-    Generate / rewrite / summarize text on the local Apple LLM.
+    Inspect the local Apple Foundation Models runtime availability, variant,
+    context window size, and capabilities (vision, guided_generation, reasoning,
+    tool_calling).
+
+    WHEN: caller wants to check whether Apple Intelligence is ready, how large
+    the local context window is (4096 on macOS 26 vs 8192+ on macOS 27), or
+    whether multimodal image inputs are supported before sending images.
+    """
+    return _unwrap(await bridge.call("get_model_info", {}))
+
+
+@mcp.tool(annotations=_READ_ONLY)
+async def generate_text(
+    prompt: str,
+    system_prompt: str = "",
+    image_paths: list[str] | None = None,
+    enable_vision_tools: bool = False,
+) -> str:
+    """
+    Generate / rewrite / summarize text on the local Apple LLM. On macOS 27+,
+    also accepts local image files for on-device multimodal understanding.
 
     WHEN: caller's policy says to offload bulk LLM work; OR user says
     "use the local model"; OR the task is a deterministic transform on
-    >1 paragraph (rewrite, polish, simple summary, format conversion).
+    >1 paragraph (rewrite, polish, simple summary, format conversion); OR
+    on macOS 27+ user wants on-device VQA / image description via `image_paths`.
     NOT FOR: tasks requiring strong reasoning, code, math, or up-to-date facts —
     the on-device model is small and will likely produce worse output than
     your own generation. Prefer `generate_text_structured` when you need JSON.
@@ -371,10 +392,18 @@ async def generate_text(prompt: str, system_prompt: str = "") -> str:
     Args:
         prompt: input instruction or text.
         system_prompt: optional persona / instructions.
+        image_paths: optional list of absolute local image paths (macOS 27+,
+            max 8 images, 20 MB each). Rejected cleanly on macOS 26.
+        enable_vision_tools: macOS 27+ opt-in to attach Apple's built-in
+            OCRTool and BarcodeReaderTool to the session when analyzing images.
     """
     params: dict = {"prompt": prompt}
     if system_prompt:
         params["system_prompt"] = system_prompt
+    if image_paths:
+        params["image_paths"] = image_paths
+    if enable_vision_tools:
+        params["enable_vision_tools"] = True
     return _unwrap(await bridge.call("generate_text", params), key="text")
 
 
@@ -383,9 +412,12 @@ async def generate_text_structured(
     prompt: str,
     schema: Literal["list", "classify", "summarize", "extract", "qa"] = "summarize",
     system_prompt: str = "",
+    image_paths: list[str] | None = None,
+    enable_vision_tools: bool = False,
 ) -> dict:
     """
     Generate guaranteed-shape JSON via Apple Foundation Models guided generation.
+    On macOS 27+, also accepts `image_paths` for structured extraction from images.
 
     WHEN: caller needs a deterministic JSON shape (list / classification /
     summary / key-value extraction / QA) AND wants to avoid your own JSON
@@ -429,10 +461,18 @@ async def generate_text_structured(
         prompt: input instruction or text (see per-schema requirements above).
         schema: one of list/classify/summarize/extract/qa.
         system_prompt: optional persona / instructions.
+        image_paths: optional list of absolute local image paths (macOS 27+,
+            max 8 images, 20 MB each). Rejected cleanly on macOS 26.
+        enable_vision_tools: macOS 27+ opt-in to attach Apple's built-in
+            OCRTool and BarcodeReaderTool to the session when analyzing images.
     """
     params: dict = {"prompt": prompt, "schema": schema}
     if system_prompt:
         params["system_prompt"] = system_prompt
+    if image_paths:
+        params["image_paths"] = image_paths
+    if enable_vision_tools:
+        params["enable_vision_tools"] = True
     result = _unwrap(await bridge.call("generate_text_structured", params))
     if "json" in result and isinstance(result["json"], str):
         try:

@@ -122,8 +122,27 @@ struct CoreService {
                 return .fail(id: request.id, error: "Missing required parameter: prompt")
             }
             let system = request.params["system_prompt"]?.stringValue
-            let text = try await generate.generate(prompt: prompt, systemPrompt: system)
+            let imagePaths: [String]
+            if let rawImages = request.params["image_paths"] {
+                guard let parsed = rawImages.stringArrayValue else {
+                    return .fail(id: request.id, error: "image_paths must be an array of strings")
+                }
+                imagePaths = parsed
+            } else {
+                imagePaths = []
+            }
+            let enableVisionTools = request.params["enable_vision_tools"]?.boolValue ?? false
+            let text = try await generate.generate(
+                prompt: prompt,
+                systemPrompt: system,
+                imagePaths: imagePaths,
+                enableVisionTools: enableVisionTools
+            )
             return .ok(id: request.id, result: ["text": .string(text)])
+
+        case "get_model_info":
+            let info = await generate.modelInfo()
+            return .ok(id: request.id, result: info.ipcResult())
 
         case "ocr_image":
             if let base64 = request.params["image_base64"]?.stringValue {
@@ -517,7 +536,23 @@ struct CoreService {
             }
             let schema = request.params["schema"]?.stringValue ?? "summarize"
             let system = request.params["system_prompt"]?.stringValue
-            let json = try await generate.generateStructured(prompt: prompt, schema: schema, systemPrompt: system)
+            let imagePaths: [String]
+            if let rawImages = request.params["image_paths"] {
+                guard let parsed = rawImages.stringArrayValue else {
+                    return .fail(id: request.id, error: "image_paths must be an array of strings")
+                }
+                imagePaths = parsed
+            } else {
+                imagePaths = []
+            }
+            let enableVisionTools = request.params["enable_vision_tools"]?.boolValue ?? false
+            let json = try await generate.generateStructured(
+                prompt: prompt,
+                schema: schema,
+                systemPrompt: system,
+                imagePaths: imagePaths,
+                enableVisionTools: enableVisionTools
+            )
             return .ok(id: request.id, result: ["json": .string(json), "schema": .string(schema)])
 
         // ── tokenize_text: tokenization ──
