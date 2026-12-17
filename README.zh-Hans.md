@@ -465,6 +465,9 @@ bash upgrade.sh v1.2.3   # 指定 GitHub Release tag
 如果已追踪文件有本机变更，脚本会在 checkout 前停止，避免覆盖你的修改。
 如果 remote 不是标准 GitHub URL，可设置 `APPLE_INTEL_RELEASE_REPO=owner/repo`。
 
+`install.sh` 与 `upgrade.sh` 在 `mcp-server/venv` 损坏，或创建时用的 Python 版本
+与当前找到的不同时（例如 Homebrew 升级 Python 之后），会自动重建 venv；重建失败会还原旧的 venv。
+
 ### 卸载
 
 ```bash

@@ -147,8 +147,22 @@ info "Swift build complete: $SWIFT_BIN"
 
 info "Updating Python virtual environment..."
 cd "$REPO_DIR/mcp-server"
-if [ ! -d "venv" ]; then
-    "$PYTHON_BIN" -m venv venv
+# Rebuild the venv when it is missing, broken (e.g. Homebrew removed its
+# interpreter on a minor upgrade) or built with a different Python version.
+# The old venv is moved aside and restored if the rebuild fails.
+WANT_PY="$("$PYTHON_BIN" -c 'import platform; print(platform.python_version())')"
+HAVE_PY="$(venv/bin/python -c 'import platform; print(platform.python_version())' 2>/dev/null || true)"
+if [ "$HAVE_PY" != "$WANT_PY" ]; then
+    [ -d "venv" ] && warn "Rebuilding Python venv (${HAVE_PY:-broken} -> $WANT_PY)"
+    rm -rf venv.old
+    [ -d "venv" ] && mv venv venv.old
+    if "$PYTHON_BIN" -m venv venv && venv/bin/python -m pip install -q -r requirements.txt; then
+        rm -rf venv.old
+    else
+        rm -rf venv
+        [ -d "venv.old" ] && mv venv.old venv
+        error "Failed to build the Python venv with $PYTHON_BIN"
+    fi
 fi
 source venv/bin/activate
 python3 -m pip install -q --upgrade -r requirements.txt

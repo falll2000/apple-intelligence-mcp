@@ -481,6 +481,11 @@ watchdog to the unified one). If tracked files have local changes, the script
 stops before checkout so it does not overwrite your work. For non-standard
 GitHub remotes, set `APPLE_INTEL_RELEASE_REPO=owner/repo`.
 
+Both `install.sh` and `upgrade.sh` rebuild `mcp-server/venv` when it is broken
+or was built with a different Python version than the one they find (for
+example after a Homebrew Python upgrade). The old venv is restored if the
+rebuild fails.
+
 ### Uninstall
 
 ```bash
