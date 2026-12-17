@@ -5,11 +5,11 @@
 [![MCP tests](https://github.com/falll2000/apple-intelligence-mcp/actions/workflows/python.yml/badge.svg)](https://github.com/falll2000/apple-intelligence-mcp/actions/workflows/python.yml)
 
 把 macOS 内置的 Apple Intelligence 框架（Foundation Models、Vision、Natural
-Language、Speech、Sound Analysis）封装成 21 个 [MCP](https://modelcontextprotocol.io)
+Language、Speech、Sound Analysis，以及 macOS 27 的 Music Understanding、Media Intelligence）封装成 24 个 [MCP](https://modelcontextprotocol.io)
 工具，提供给 Claude Desktop、OpenAI、Gemini、Codex、Hermes 等支持 MCP 的 AI
 客户端使用。
 
-内置的 21 个工具在 Mac 上运行。MCP 客户端决定输入和结果是否发送到云端，可选扩展也可能联网。
+内置的 24 个工具在 Mac 上运行。MCP 客户端决定输入和结果是否发送到云端，可选扩展也可能联网。
 
 ---
 
@@ -206,20 +206,21 @@ You should NOT use it for:
 
 ---
 
-## 工具列表（共 21 个）
+## 工具列表（共 24 个）
 
 18 种单张图片的 Vision 任务被收进一个 `vision_analyze`（用 `mode` 参数路由），
 没拆成 18 个独立工具——实测下来这样做能明显提升 host LLM 选工具的准确度。
 
-内置工具中只有 `synthesize_speech` 会写文件。它只创建新的 WAV，若指定路径已存在、是目录或符号链接，会拒绝写入。
+内置工具中只有 `synthesize_speech` 会写入持久文件（只创建新的 WAV，若指定路径已存在、是目录或符号链接会拒绝写入）。`group_faces` 执行期间会在 `$TMPDIR` 创建 `0700` 临时索引，并在完成、超时重启或服务器关闭时删除；若服务器进程本身被强制终止，临时索引可能会留在 `$TMPDIR`。
 
 ### Foundation Models — 本地 LLM
 
 | 工具 | 说明 |
 |------|-------------|
-| `generate_text` | 通用文字生成 / 改写 |
-| `generate_text_structured` | Guided generation，输出 JSON 结构固定。Schemas：`list` / `classify` / `summarize` / `extract` / `qa`（每个 schema 各自的 prompt 建议都写在工具描述里） |
-| `translate_text` | zh-Hant / zh-Hans / en / ja / ko / fr / de / es 互译，每个目标语言用该语言写的 instructions |
+| `get_model_info` | 查询本地 Foundation Models 可用状态、模型版本（macOS 27 为 `AFM 3 Core Advanced`）、context window（macOS 26 为 `4096`／macOS 27 为 `8192`）与能力（`vision`、`guided_generation`、`reasoning`、`tool_calling`） |
+| `generate_text` | 通用文字生成 / 改写。macOS 27+ 支持 `image_paths` 本地读图理解，并可选开 `enable_vision_tools=true`（挂载 `OCRTool` / `BarcodeReaderTool`） |
+| `generate_text_structured` | Guided generation，输出 JSON 结构固定。Schemas：`list` / `classify` / `summarize` / `extract` / `qa`。macOS 27+ 同样支持 `image_paths` 与 `enable_vision_tools` |
+| `translate_text` | zh-Hant / zh-Hans / en / ja / ko / fr / de / es 互译，使用目标语言 instructions 与 `permissiveContentTransformations` guardrails |
 | `proofread_text` | 抓用户文字里的错字、语法、标点。保留语气、语言、Discord 语法（@ / :emoji: / code block） |
 | `rewrite_text` | 改写语气（`formal` / `casual` / `concise` / `friendly` / `professional`），保留原意、语言、Discord 语法 |
 | `summarize_text` | 压缩成 `short` / `medium` / `long` 段落；输入中文输出中文、输入英文输出英文 |
@@ -266,6 +267,7 @@ You should NOT use it for:
 | `detect_optical_flow` | **两张**连续帧之间的逐像素运动向量 |
 | `detect_trajectories` | 在本地**视频**中检测抛物线轨迹 |
 | `detect_objects` | 用你**自备的 Core ML 模型**（`.mlmodel` / `.mlmodelc`）做物体检测 |
+| `group_faces` | *(macOS 27+)* 通过 `MediaIntelligence`（`FaceGroupAnalyzer`）跨多张本地照片做本地人脸聚类，归组同一人出现的照片与人脸框 |
 
 ### Natural Language
 
@@ -286,6 +288,7 @@ You should NOT use it for:
 | `synthesize_speech` | 用 AVSpeechSynthesizer 离线文字转语音 → 输出 `.wav`（默认 zh-TW Meijia） |
 | `list_voices` | 列出所有可用声音 identifier，可用 BCP-47 前缀过滤 |
 | `classify_sound` | 环境音分类（音乐、笑声、犬吠…）；输入至少 3 秒 |
+| `analyze_music` | *(macOS 27+)* 通过 `MusicUnderstanding` 分析本地音频的 BPM/节奏、调性、响度（LUFS）、曲式段落与人声/鼓/贝斯等乐器区间 |
 
 ---
 
@@ -321,9 +324,10 @@ hermes 的 `mcp_servers.<name>.tools.exclude`），这样 host LLM 就不会把�
 
 ### 已知限制
 
-**Foundation Models 自带的 safety filter** — `generate_text` 跟相关工具有时
-会对某些内容直接报错。这个 filter 是 Apple 模型内置的，不是这个 server 加的。
-连看起来人畜无害的字（比如品牌名里的「胖」）都可能被拦——容易踩雷的内容建议
+**Foundation Models 自带的 safety filter** — `generate_text` 有时仍会对某些内容
+报错（由 Apple 本地模型内置强制执行）。`translate_text`、`proofread_text`、
+`rewrite_text`、`summarize_text` 已套用 Apple 的 `permissiveContentTransformations`
+guardrails，可大幅减少误拦（例如品牌名里的「胖」）。自由生成若仍容易踩雷，建议
 改走 `generate_text_structured`。
 
 **`detect_objects`** 需要你自备 Core ML 模型（`.mlmodel` 或 `.mlmodelc`）。
@@ -339,15 +343,16 @@ Objective-C exception，整个 Swift Core 进程会被它干掉。Swift case 还
 兜底（老的 client 还在传这个 mode 的话会收到 `unavailable`），但对外不再宣传。
 要做姿态检测请改用 `mode="body_pose"`（2D pose）。
 
-**Apple Intelligence 天花板** — 下面这几个 macOS 26 API 在 SDK 里*看起来*能用，
-实际上从 daemon 是调不动的：
+**Apple Intelligence 天花板** — 下面这几个 macOS 26 / 27 API 在 SDK 里*看起来*能用，
+实际上从无签名 daemon / CLI binary 是调不动的：
 
 | API | 为什么被拦 |
 |---|---|
+| Private Cloud Compute（`PrivateCloudComputeLanguageModel`） | *(macOS 27)* 未具备 Apple 批准的 Managed Entitlement（`com.apple.developer.private-cloud-compute`）与 Provisioning Profile 时，`respond()` 会返回 `ModelManagerError 1046` |
 | Writing Tools（`NSWritingToolsCoordinator`） | 绑 UI（需要 `NSView`）。我们改用 Foundation Models 自己 prompt 出 `proofread_text` / `rewrite_text` / `summarize_text` 来替代 |
 | Image Playground（`ImageCreator`） | 哪怕在 Terminal 里跑也会返回 `backgroundCreationForbidden`——Apple 限定 entitlement |
 | Genmoji | 走 `ImageCreator(style="emoji")`，同一个 entitlement 拦截 |
-| Visual Intelligence | 只有 `AppIntents.AssistantSchemas.VisualIntelligenceIntent`，是 schema only，不是真的可调用的 API |
+| Visual Intelligence | 只有 `AppIntents` / `SemanticContentDescriptor`，是 schema only，不是独立可调用的 CLI API |
 | Smart Reply | `CSSmartReply` 是 internal symbol（只出现在 `.tbd`，没有对外的 header） |
 
 **Vision runtime 测试** 请在 Xcode 构建的 binary、Terminal 或其他非 sandbox
@@ -475,7 +480,7 @@ bash uninstall.sh   # 移除 mcp + watchdog（如果装过）
 ```mermaid
 flowchart TD
     Client["<b>AI 客户端</b><br/>Claude / GPT / Gemini / 等"]
-    MCP["<b>Python MCP server（mcp SDK 2.x）</b><br/><code>mcp-server/server.py</code><br/>• 定义 21 个 <code>@mcp.tool</code><br/>• SwiftBridge：常驻子进程<br/>+ async lock + JSON line protocol"]
+    MCP["<b>Python MCP server（mcp SDK 2.x）</b><br/><code>mcp-server/server.py</code><br/>• 定义 24 个 <code>@mcp.tool</code><br/>• SwiftBridge：常驻子进程<br/>+ async lock + JSON line protocol"]
     Swift["<b>Swift Core Service</b>（常驻进程）<br/><code>swift-core/AppleIntelCore</code><br/>• <code>CoreService.swift</code>：请求路由<br/>• 每个 framework 对应一个 handler<br/>• 启动时把 Apple frameworks 加载一次"]
 
     FM["<b>FoundationModels</b><br/>本地 LLM（约 3B）"]
@@ -513,9 +518,11 @@ Models.swift               ← IPC 类型（IPCRequest / IPCResponse / JSONValue
 HandlerError.swift         ← 自定义错误（invalidInput / unavailable / …）
 CoreService.swift          ← 请求路由——每个工具加一个 `case "<tool>":`
                              转发给对应 handler
+FoundationModelProvider.swift ← macOS 26/27 分层 provider：
+                             - #if canImport(...) + #available(macOS 27.0, *)
+                             - 多模态图片附件、OCR/Barcode 工具、模型信息、permissive guardrails
 GenerateHandler.swift      ← Foundation Models：
-                             - generate_text（自由生成）
-                             - generate_text_structured（@Generable 结构化）
+                             - get_model_info / generate_text / generate_text_structured
 TranslateHandler.swift     ← 用 FM prompt 做翻译，每个目标语言写一套
                              instructions（绕开 zh→en 时模型误判输入已经是英文的坑）
 WritingToolsHandler.swift  ← 校对 / 改写 / 摘要：
@@ -534,6 +541,8 @@ NLEmbeddingHandler.swift   ← NaturalLanguage：词 / 句语义相似度
 TranscribeHandler.swift    ← Speech 离线识别（SFSpeechRecognizer）
 SpeechSynthHandler.swift   ← AVFoundation 文字转语音 → 输出 .wav、列出可用声音
 SoundHandler.swift         ← SoundAnalysis：环境音分类
+MusicUnderstandingHandler.swift ← (macOS 27+) MusicUnderstanding：BPM、调性、响度、段落、乐器区间
+MediaIntelligenceHandler.swift  ← (macOS 27+) MediaIntelligence：跨多图本地人脸聚类
 ```
 
 **新增工具的步骤：**
@@ -559,19 +568,20 @@ apple-intelligence-mcp/
 ├── bin/
 │   └── mcp-watchdog.sh            # 轮询 hermes/openclaw gateway，联动 mcp 状态
 ├── mcp-server/
-│   ├── server.py                  # MCPServer + SwiftBridge（约 810 行）
+│   ├── server.py                  # MCPServer + SwiftBridge（约 890 行）
 │   ├── doctor.py                  # 本地 HTTP 与 launchd 健康检查
 │   ├── requirements.txt           # mcp>=2,<3, httpx2>=2.5
 │   └── tests/                     # Python 单元与 stdio 测试
 ├── swift-core/
-│   ├── Package.swift              # macOS 26、Swift 6
+│   ├── Package.swift              # macOS 26 deployment target、Swift 6（支持 Xcode 26/27）
 │   ├── Info.plist                 # 内嵌语音识别权限说明
 │   ├── Tests/AppleIntelCoreTests/ # Swift XCTest 测试套件
-│   └── Sources/AppleIntelCore/    # 约 2,700 行，一个 framework 一个 handler
+│   └── Sources/AppleIntelCore/    # 约 3,200 行，一个 framework 一个 handler
 │       ├── main.swift             # 入口
-│       ├── CoreService.swift      # 请求路由
+│       ├── CoreService.swift      # 请求路由 + stdout IPC 隔离
 │       ├── Models.swift           # IPC 类型
 │       ├── HandlerError.swift     # 自定义错误
+│       ├── FoundationModelProvider.swift  # 26/27 FM provider、多模态、guardrails
 │       ├── GenerateHandler.swift          # Foundation Models
 │       ├── TranslateHandler.swift         # FM 翻译
 │       ├── WritingToolsHandler.swift      # 校对 / 改写 / 摘要
@@ -583,7 +593,9 @@ apple-intelligence-mcp/
 │       ├── NLEmbeddingHandler.swift       # NL 语义相似度
 │       ├── TranscribeHandler.swift        # Speech 语音识别
 │       ├── SpeechSynthHandler.swift       # AVFoundation 文字转语音
-│       └── SoundHandler.swift             # SoundAnalysis 环境音分类
+│       ├── SoundHandler.swift             # SoundAnalysis 环境音分类
+│       ├── MusicUnderstandingHandler.swift # (macOS 27+) MusicUnderstanding
+│       └── MediaIntelligenceHandler.swift  # (macOS 27+) MediaIntelligence 人脸聚类
 └── test-assets/                   # 测试用示例图
 ```
 
