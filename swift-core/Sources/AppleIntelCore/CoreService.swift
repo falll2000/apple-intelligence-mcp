@@ -24,9 +24,23 @@ struct CoreService {
         let encoder = JSONEncoder()
         let decoder = JSONDecoder()
 
+        // Reserve a dedicated descriptor for JSON-line IPC and route fd 1 to stderr.
+        // Some Apple frameworks (such as MediaIntelligence) print diagnostics to stdout,
+        // which would otherwise corrupt the stdin/stdout IPC framing.
+        let ipcFD = dup(STDOUT_FILENO)
+        if ipcFD >= 0 {
+            _ = dup2(STDERR_FILENO, STDOUT_FILENO)
+        }
+        let ipcHandle = FileHandle(fileDescriptor: ipcFD >= 0 ? ipcFD : STDOUT_FILENO, closeOnDealloc: false)
+
+        func writeIPCLine(_ line: String) {
+            if let data = (line + "\n").data(using: .utf8) {
+                try? ipcHandle.write(contentsOf: data)
+            }
+        }
+
         // Notify the Python server that the service is ready.
-        fputs("{\"status\":\"ready\",\"version\":\"1.0.0\"}\n", stdout)
-        fflush(stdout)
+        writeIPCLine("{\"status\":\"ready\",\"version\":\"1.0.0\"}")
 
         // Main loop: keep reading stdin, one JSON request per line.
         while let line = readLine() {
@@ -56,19 +70,31 @@ struct CoreService {
                 )
             } catch {
                 let fallback = IPCResponse.fail(id: requestId, error: error.localizedDescription)
-                if let data = try? encoder.encode(fallback),
-                   let json = String(data: data, encoding: .utf8) {
-                    print(json)
-                    fflush(stdout)
-                }
+                writeIPCLine(encodeIPCResponse(fallback, encoder: encoder))
                 continue
             }
 
-            if let data = try? encoder.encode(response),
-               let json = String(data: data, encoding: .utf8) {
-                print(json)
-                fflush(stdout)
+            writeIPCLine(encodeIPCResponse(response, encoder: encoder))
+        }
+    }
+
+    static func encodeIPCResponse(_ response: IPCResponse, encoder: JSONEncoder = JSONEncoder()) -> String {
+        do {
+            let data = try encoder.encode(response)
+            if let json = String(data: data, encoding: .utf8) {
+                return json
             }
+            throw HandlerError.unavailable("Failed to convert encoded IPC response to UTF-8")
+        } catch {
+            let fallback = IPCResponse.fail(
+                id: response.id,
+                error: "Failed to encode IPC response: \(error.localizedDescription)"
+            )
+            if let data = try? encoder.encode(fallback),
+               let json = String(data: data, encoding: .utf8) {
+                return json
+            }
+            return "{\"id\":\"unknown\",\"success\":false,\"error\":\"Failed to encode IPC response\"}"
         }
     }
 
