@@ -706,9 +706,29 @@ async def classify_sound(audio_path: str) -> dict:
     Classify what kind of sound is in the audio (music, speech, laughter, dog bark, ...).
 
     WHEN: user asks "what is this sound" or wants audio scene classification.
-    NOT FOR: transcribing speech to text (use `transcribe_audio`).
+    NOT FOR: transcribing speech to text (use `transcribe_audio`) or analyzing
+    musical BPM / key / structure (use `analyze_music`).
     """
     return _unwrap(await bridge.call("classify_sound", {"audio_path": audio_path}))
+
+
+@mcp.tool(annotations=_READ_ONLY)
+async def analyze_music(audio_path: str) -> dict:
+    """
+    Analyze a local music/audio file with macOS 27 MusicUnderstanding: BPM/tempo,
+    key signature (tonic + major/minor), integrated & peak loudness (LUFS),
+    song structure sections, and vocal/drum/bass/other instrument activity ranges.
+
+    WHEN: user asks for a track's BPM, musical key, loudness, sections, or vocal
+    timestamps on a local audio file.
+    NOT FOR: speech transcription (use `transcribe_audio`) or general ambient
+    sound classification (use `classify_sound`).
+    Requires macOS 27+ (built with Xcode 27+).
+
+    Args:
+        audio_path: absolute path to a local audio file (wav/m4a/mp3/aiff/...).
+    """
+    return _unwrap(await bridge.call("analyze_music", {"audio_path": audio_path}))
 
 
 @mcp.tool(annotations=_WRITES_FILE)

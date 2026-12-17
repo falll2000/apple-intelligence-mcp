@@ -20,6 +20,7 @@ struct CoreService {
         let nlAdvancedHandler = NLAdvancedHandler()
         let speechSynthHandler = SpeechSynthHandler()
         let writingToolsHandler = WritingToolsHandler()
+        let musicHandler = MusicUnderstandingHandler()
 
         let encoder = JSONEncoder()
         let decoder = JSONDecoder()
@@ -66,7 +67,8 @@ struct CoreService {
                     visionPose: visionPoseHandler,
                     nlAdvanced: nlAdvancedHandler,
                     speechSynth: speechSynthHandler,
-                    writingTools: writingToolsHandler
+                    writingTools: writingToolsHandler,
+                    music: musicHandler
                 )
             } catch {
                 let fallback = IPCResponse.fail(id: requestId, error: error.localizedDescription)
@@ -113,7 +115,8 @@ struct CoreService {
         visionPose: VisionPoseHandler,
         nlAdvanced: NLAdvancedHandler,
         speechSynth: SpeechSynthHandler,
-        writingTools: WritingToolsHandler
+        writingTools: WritingToolsHandler,
+        music: MusicUnderstandingHandler
     ) async throws -> IPCResponse {
         switch request.tool {
 
@@ -633,6 +636,14 @@ struct CoreService {
             let tagged = nlAdvanced.tagPartsOfSpeech(text: text)
             let result = tagged.map { "\($0.word)[\($0.tagZH)]" }.joined(separator: " ")
             return .ok(id: request.id, result: ["tagged": .string(result), "count": .int(tagged.count)])
+
+        // ── analyze_music: music understanding (macOS 27+) ──
+        case "analyze_music":
+            guard let path = request.params["audio_path"]?.stringValue else {
+                return .fail(id: request.id, error: "Missing required parameter: audio_path")
+            }
+            let result = try await music.analyzeMusic(audioPath: path)
+            return .ok(id: request.id, result: result)
 
         default:
             return .fail(
