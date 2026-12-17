@@ -486,6 +486,13 @@ or was built with a different Python version than the one they find (for
 example after a Homebrew Python upgrade). The old venv is restored if the
 rebuild fails.
 
+If the repo is on an external or `/Volumes` disk and the service does not
+start after the venv was rebuilt (no log output, nothing listening on the
+port), macOS is probably waiting for you to allow the new Python binary to
+access that disk. Approve the prompt, or add the binary under System Settings
+→ Privacy & Security → Files and Folders, then restart the service with
+`launchctl kickstart -k gui/$(id -u)/com.apple-intel-mcp.server`.
+
 ### Uninstall
 
 ```bash

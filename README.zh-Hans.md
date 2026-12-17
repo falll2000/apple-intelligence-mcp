@@ -468,6 +468,10 @@ bash upgrade.sh v1.2.3   # 指定 GitHub Release tag
 `install.sh` 与 `upgrade.sh` 在 `mcp-server/venv` 损坏，或创建时用的 Python 版本
 与当前找到的不同时（例如 Homebrew 升级 Python 之后），会自动重建 venv；重建失败会还原旧的 venv。
 
+如果 repo 放在外接或 `/Volumes` 磁盘上，重建 venv 之后服务起不来（log 没有输出、端口没有在监听），
+通常是 macOS 在等你允许新的 Python 访问该磁盘。请在弹出的权限窗口点允许，或到「系统设置 → 隐私与安全性
+→ 文件和文件夹」加入该 Python，再用 `launchctl kickstart -k gui/$(id -u)/com.apple-intel-mcp.server` 重启服务。
+
 ### 卸载
 
 ```bash
